@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check that an extracted disc matches the target binary (RBIEE9 rev 1).
+"""Check that an extracted disc matches the target binary (RUFEMV rev 0).
 
-Comprueba que un disco extraído coincide con el binario objetivo (RBIEE9 rev 1).
+Comprueba que un disco extraído coincide con el binario objetivo (RUFEMV rev 0).
 
 Usage / Uso:
     python3 tools/check_disc.py                  # checks orig/RBIEE9
@@ -19,8 +19,8 @@ from dol import Dol  # noqa: E402
 from project import DISC_DIRECTORY, GAME_ID  # noqa: E402
 
 EXPECTED_GAME_ID = GAME_ID.encode("ascii")
-EXPECTED_REVISION = 1
-EXPECTED_DOL_SHA1 = "6ca574d26858941bfd1404b0293ef84bd821ddd0"
+EXPECTED_REVISION = 0
+EXPECTED_DOL_SHA1 = "a6b300b1534efffa687ab2d47302b7df424b435b"
 
 # boot.bin starts with the disc header, laid out the same on GameCube and Wii
 # (Yet Another GameCube Documentation, "Disc header"; WiiBrew, "Wii disc").

@@ -66,8 +66,10 @@ if (-not (Test-Path (Join-Path $Wii ".git"))) {
 $PatchDir = Join-Path $Repo "patches\wiicompiled"
 $patchChanged = $false
 function ApplyPatch($dir, $name) {
-    git -C $dir apply --check --reverse (Join-Path $PatchDir "$name.patch") 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    $applied = $true
+    try { git -C $dir apply --check --reverse (Join-Path $PatchDir "$name.patch") 2>$null; if ($LASTEXITCODE -ne 0) { $applied = $false } }
+    catch { $applied = $false }
+    if (-not $applied) {
         git -C $dir apply (Join-Path $PatchDir "$name.patch")
         Check "applying patch $name"
         $script:patchChanged = $true

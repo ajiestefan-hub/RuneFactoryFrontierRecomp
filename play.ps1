@@ -9,6 +9,12 @@ $Disc = Join-Path $Repo "orig\RUFEMV"
 $Exe = Join-Path $Wii "native-build\WiiCompiled.exe"
 
 function Step($msg) { Write-Host "`n=== $msg" -ForegroundColor Cyan }
+function Check($what) {
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "`nStep failed: $what (exit $LASTEXITCODE). Scroll up for the first error and send it." -ForegroundColor Red
+        exit 1
+    }
+}
 function Need($cmd, $hint) {
     if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) {
         Write-Host "Missing tool: $cmd`n$hint" -ForegroundColor Red
@@ -79,6 +85,7 @@ $Translator = Join-Path $Wii "translator\src\Translator.Cli\bin\Release\net8.0\T
 if (-not (Test-Path $Translator)) {
     Step "Building the translator (first run only)"
     dotnet build (Join-Path $Wii "translator\src\Translator.Cli\Translator.Cli.csproj") -c Release
+    Check "building the translator"
 }
 
 if (-not (Test-Path (Join-Path $Wii "generated\build_shards\shards.cmake"))) {
@@ -89,6 +96,7 @@ if (-not (Test-Path (Join-Path $Wii "generated\build_shards\shards.cmake"))) {
         dotnet $Translator translate-recursive 0x8000403C --project projects/rune-factory-frontier/recomp.yml --outdir generated/functions --output-metadata generated/base_translation_metadata.json --production-source-bundle generated/base_translation_sources.bin --no-function-files
         dotnet $Translator generate-data-init --project projects/rune-factory-frontier/recomp.yml
         dotnet $Translator emit-build-shards --project projects/rune-factory-frontier/recomp.yml --base-metadata generated/base_translation_metadata.json --base-functions-dir generated/functions --native-source-dir projects/rune-factory-frontier/native --out generated/build_shards
+        Check "translating the game code"
     } finally { Pop-Location }
 }
 
@@ -100,7 +108,9 @@ if (-not (Test-Path $Exe)) {
         -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-clang++ `
         -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres `
         -DAURORA_DAWN_PROVIDER=package -DAURORA_SDL3_PROVIDER=vendor
+    Check "configuring the build"
     cmake --build (Join-Path $Wii "native-build") --target WiiCompiled
+    Check "compiling the game"
 }
 
 Step "Starting Rune Factory: Frontier"

@@ -119,6 +119,10 @@ KEPT_TRANSLATED = {
     # Las llamadas NAND de este juego son suyas y usan el directorio actual, que solo la NANDInit original
     # pone; ella sigue usando las nativas ISFS_OpenLib, ESP_GetTitleId y ESP_GetDataDir.
     "NANDInit",
+    # WiiCompiled only has a fatal stub for GX__InitFogAdjTable; the original
+    # just fills a fog adjustment table in guest memory, so run it translated.
+    "GXInitFogAdjTable",
+    "GX__InitFogAdjTable",
 }
 
 

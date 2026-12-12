@@ -11904,7 +11904,7 @@
 80242a3c OnShutdown
 80242b04 SamplingHandler
 80242b64 __PADDisableRecalibration
-80242bc0 0x80242bc0
+80242bc0 AIRegisterDMACallback
 80242c04 AIInitDMA
 80242c80 AIStartDMA
 80242c94 AIStopDMA

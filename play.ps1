@@ -98,6 +98,15 @@ if (-not (Test-Path $Translator)) {
     Check "building the translator"
 }
 
+# Re-translate when the native layer changed (new SDK names etc.), or the
+# generated dispatch table goes stale against natives.cpp.
+$stampFile = Join-Path $Repo "build\.layer-stamp"
+$layerHash = (Get-FileHash (Join-Path $Proj "native\natives.cpp")).Hash + (Get-FileHash (Join-Path $Proj "MAP.txt")).Hash
+if ((Test-Path $stampFile) -and ((Get-Content $stampFile -Raw).Trim() -ne $layerHash)) {
+    Step "Native layer changed; re-translating"
+    Remove-Item -Recurse -Force (Join-Path $Wii "generated") -ErrorAction SilentlyContinue
+    Remove-Item -Force $Exe -ErrorAction SilentlyContinue
+}
 if (-not (Test-Path (Join-Path $Wii "generated\build_shards\shards.cmake"))) {
     Step "Translating the game code (first run only, about a minute)"
     $env:RECOMP_RUFEMV_DOL = Join-Path $Disc "sys\main.dol"
@@ -108,6 +117,7 @@ if (-not (Test-Path (Join-Path $Wii "generated\build_shards\shards.cmake"))) {
         dotnet $Translator emit-build-shards --project projects/rune-factory-frontier/recomp.yml --base-metadata generated/base_translation_metadata.json --base-functions-dir generated/functions --native-source-dir projects/rune-factory-frontier/native --out generated/build_shards
         Check "translating the game code"
     } finally { Pop-Location }
+    Set-Content $stampFile $layerHash
 }
 
 if (-not (Test-Path $Exe)) {

@@ -1,0 +1,19 @@
+diff --git a/runtime/src/guest_flat_memory.cpp b/runtime/src/guest_flat_memory.cpp
+index 119b35d..4fc3243 100644
+--- a/runtime/src/guest_flat_memory.cpp
++++ b/runtime/src/guest_flat_memory.cpp
+@@ -787,6 +787,14 @@ bool HandleAccessViolation(void* faultAddress, bool isWrite) noexcept {
+     // 3) MMIO. PAGE_NOACCESS makes both directions faults: a write has no backing device (including a GPU
+     //    FIFO store the translator failed to lower), and a read would have to invent a register value;
+     //    answering zero would turn a missing device into a silent hang, so both are reported instead.
++    // Rune Factory Frontier's OS font code reads the VI DTV register
++    // (0xCC00206E) directly; answer VI registers with a zero page.
++    if (guestAddress >= 0xCC002000u && guestAddress < 0xCC003000u) {
++        std::lock_guard<std::mutex> lock(StateMutex());
++        if (ProtectRange(g_base + 0xCC002000ull, 0x1000, kProtReadWrite)) {
++            return true;
++        }
++    }
+     if (IsMmio(guestAddress)) {
+         g_countMmio.fetch_add(1, std::memory_order_relaxed);
+         if (IsGpuFifo(guestAddress)) {

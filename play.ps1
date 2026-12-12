@@ -102,7 +102,7 @@ if (-not (Test-Path $Translator)) {
 # generated dispatch table goes stale against natives.cpp.
 $stampFile = Join-Path $Repo "build\.layer-stamp"
 $layerHash = (Get-FileHash (Join-Path $Proj "native\natives.cpp")).Hash + (Get-FileHash (Join-Path $Proj "MAP.txt")).Hash
-if ((Test-Path $stampFile) -and ((Get-Content $stampFile -Raw).Trim() -ne $layerHash)) {
+if ((-not (Test-Path $stampFile)) -or ((Get-Content $stampFile -Raw).Trim() -ne $layerHash)) {
     Step "Native layer changed; re-translating"
     Remove-Item -Recurse -Force (Join-Path $Wii "generated") -ErrorAction SilentlyContinue
     Remove-Item -Force $Exe -ErrorAction SilentlyContinue

@@ -158,12 +158,15 @@ if (-not (Test-Path $Exe)) {
 
 Step "Starting Rune Factory: Frontier"
 $ConfigDir = Join-Path $Wii "native-build"
-$Config = Join-Path $ConfigDir "Config.toml"
+# The runtime reads Config.toml from %LOCALAPPDATA%\WiiCompiled, not the exe folder.
+$AppConfigDir = Join-Path $env:LOCALAPPDATA "WiiCompiled"
+New-Item -ItemType Directory -Force $AppConfigDir | Out-Null
+$Config = Join-Path $AppConfigDir "Config.toml"
 $dvdRoot = $Disc -replace '\\','/'
 if (Test-Path $Config) {
     $text = Get-Content $Config -Raw
-    if ($text -match 'dvd_root\s*=') {
-        $text = $text -replace 'dvd_root\s*=.*', "dvd_root = '$dvdRoot'"
+    if ($text -match '(?m)^#?\s*dvd_root\s*=') {
+        $text = $text -replace '(?m)^#?\s*dvd_root\s*=.*', "dvd_root = '$dvdRoot'"
     } else {
         $text += "`n[paths]`ndvd_root = '$dvdRoot'`n"
     }

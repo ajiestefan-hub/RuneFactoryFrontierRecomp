@@ -24,14 +24,14 @@
 0x80343DE4  0x805006A4  CPUFifo, the FIFO object the CPU writes  GXSetCPUFifo
 
 # ---------------------------------------------------------------- GXDisplayList.c: not in this game (GXBeginDisplayList/GXEndDisplayList are not in the binary; only GXCallDisplayList is)
-0x80344090  -           DisplayListFifo: base; not proven, GXDisplayList.c seems dropped by the linker  -
-0x80344094  -           DisplayListFifo: top; not proven, see above  -
-0x80344098  -           DisplayListFifo: size; not proven, see above  -
-0x803440A4  -           DisplayListFifo: read pointer; not proven, see above  -
-0x803440A8  -           DisplayListFifo: write pointer; not proven, see above  -
-0x803440AC  -           DisplayListFifo: count; not proven, see above  -
-0x80344110  -           __savedGXdata; not proven, see above  -
-0x80344710  -           OldCPUFifo; not proven, see above  -
+0x80344090  0x805006C8           DisplayListFifo: base; runtime slot in the GX .bss gap after CPUFifo; GXDisplayList.c seems dropped by the linker, native GXInit still writes it  GXInit
+0x80344094  0x805006CC           DisplayListFifo: top; runtime slot, see above  GXInit
+0x80344098  0x805006D0           DisplayListFifo: size; runtime slot, see above  GXInit
+0x803440A4  0x805006DC           DisplayListFifo: read pointer; runtime slot, see above  GXInit
+0x803440A8  0x805006E0           DisplayListFifo: write pointer; runtime slot, see above  GXInit
+0x803440AC  0x805006E4           DisplayListFifo: count; runtime slot, see above  GXInit
+0x80344110  0x80500748           __savedGXdata; runtime slot, see above  GXInit
+0x80344710  0x80500D48           OldCPUFifo; runtime slot, see above  GXInit
 
 # ---------------------------------------------------------------- the small ones (.sbss, .sdata2)
 0x803867B0  0x80571978  CPGPLinked (a byte): the CPU and GPU FIFOs are the same  GXSetCPUFifo

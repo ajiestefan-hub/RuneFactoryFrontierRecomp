@@ -12,7 +12,7 @@
 
 # ---------------------------------------------------------------- functions
 0x8015DF1C  0x8023453C  __DVDFSInit  name
-0x80169BCC  0x8026D950  ISFS_OpenLib (unnamed in symbols.txt; same size, opens /dev/fs, sets up the ISFS heap)  0x8026D950
+0x80169BCC  0x8026D950  ISFS_OpenLib (named in symbols.txt; same size, opens /dev/fs, sets up the ISFS heap)  name
 0x80193040  0x8026ED40  IPCSetBufferLo  name
 0x801949B8  0x802705D0  iosCreateHeap  name
 

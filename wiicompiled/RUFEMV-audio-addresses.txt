@@ -11,7 +11,7 @@
 
 
 # ---------------------------------------------------------------- AXFX reverb: this game uses AXFXReverbHiExp, not StdExp
-0x8012B830  -           AXFXReverbStdExpCallback: not in this game, which links AXFXReverbHiExp (callback candidate fn_80246884, equivalence not proven)  -
+0x8012B830  0x80577D40           AXFXReverbStdExpCallback: not in this game, which links AXFXReverbHiExp at 0x80246884; runtime slot past BSS end so native registration does not shadow the translated HiExp callback  -
 
 # ---------------------------------------------------------------- AXOut.c: the callbacks of AX's DSP task (filled by __AXOutInitDSP at 0x80244D88)
 0x80126948  0x80244D14  __AXDSPInitCallback (the task's init_cb, at 0x28)  0x80244D88
@@ -45,5 +45,5 @@
 0x80386624  0x8057194C  the task that runs  DSPAssertTask
 
 # ---------------------------------------------------------------- AXFXReverbStdExp (.sdata2): not in this game, see above
-0x80388588  -           1.0 of the StdExp reverb; this game's HiExp pair sits at 0x80576BC8/0x80576BCC, equivalence not proven  -
-0x8038858C  -           0.6 of the StdExp reverb; see above  -
+0x80388588  0x80576BC8           1.0 of the StdExp reverb; this game's HiExp pair sits at 0x80576BC8/0x80576BCC, runtime needs the slot; HiExp equivalent  fn_80246884
+0x8038858C  0x80576BCC           0.6 of the StdExp reverb; see above  -

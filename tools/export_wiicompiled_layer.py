@@ -21,13 +21,13 @@ What it writes / Qué escribe
 ----------------------------
 - `guest_abi/foreign_game_addresses.inc`: one `MKW_FOREIGN_ADDRESS(pal, here)` per address, sorted.
   The natives come from tools/wiicompiled_coverage.py, matched by name with symbols.txt; the variables
-  and the functions native code calls come from wiicompiled/RBIEE9-*-addresses.txt.
+  and the functions native code calls come from wiicompiled/RUFEMV-*-addresses.txt.
 - `guest_abi/foreign_game_ios.inc`: the IOS the game boots under.
 - `guest_abi/foreign_game_facts.inc`: what WiiCompiled needs to know of the game itself (its ID, its
   region, where the arena of MEM1 starts), one row of GuestRegion::kFacts.
 - `native/natives.cpp`: every native registration that has a counterpart here, copied from WiiCompiled
   with this game's address. The translator reads it (`native_registration_root` in
-  wiicompiled/RBIEE9.yml) to know which functions not to translate. It is not compiled: the runtime
+  wiicompiled/RUFEMV.yml) to know which functions not to translate. It is not compiled: the runtime
   registers the same functions through the table.
 
 A native whose function this game does not have (Mario Kart Wii's own code, and SDK functions this game
@@ -53,7 +53,7 @@ from symbols import SymbolTable  # noqa: E402
 from wiicompiled_coverage import Replacement, read_replacements, spelling  # noqa: E402
 
 ADDRESS_TABLES = REPOSITORY_ROOT / "wiicompiled"
-TABLE_GLOB = "RBIEE9-*-addresses.txt"
+TABLE_GLOB = "RUFEMV-*-addresses.txt"
 COLUMNS = re.compile(r"\s{2,}")
 NOTHING = "-"
 # The first address of a registration: `PPC_NATIVE_OVERRIDE(801AA9B8,` or
@@ -76,7 +76,7 @@ class NativePlacement:
 
 
 def read_address_tables(directory: Path = ADDRESS_TABLES) -> list[Placement]:
-    """The rows of wiicompiled/RBIEE9-*-addresses.txt that have an address in this game."""
+    """The rows of wiicompiled/RUFEMV-*-addresses.txt that have an address in this game."""
     placements = []
     for path in sorted(directory.glob(TABLE_GLOB)):
         for line in path.read_text(encoding="utf-8").splitlines():
@@ -213,61 +213,61 @@ def address_lines(natives: list[NativePlacement], placements: list[Placement]) -
 # (0x80251498) when the boot info has none; Mario Kart Wii's 0x80399180 is the same thing there. The
 # setting.txt defaults are those of a console of the United States.
 FACTS = (
-    "    {\"RBIEE9\", 'E', 0x52424945u /* RBIE */, 0u /* NTSC */, 0x806CC680u, "
+    "    {\"RUFEMV\", 'E', 0x52554645u /* RUFE */, 0u /* NTSC */, 0x80577D40u, "
     '"USA", "RVL-001(USA)", "LU", "NTSC", "US"},'
 )
-ARENA_LO = 0x806CC680
+ARENA_LO = 0x80577D40  # end of the DOL image (BSS end), fallback arena start
 
 # The IOS the game boots under. Its disc's TMD names IOS53 (system title 00000001-00000035), and OSInit
 # stops with ERROR #002 unless the IOS in low memory (0x80003140) has that number. The version is
 # IOS53's last release, 5663 (0x161F); WiiCompiled seeds IOS36 for Mario Kart Wii.
-IOS_NUMBER = 53
-IOS_RELEASE = 5663
+IOS_NUMBER = 33
+IOS_RELEASE = 3608
 IOS_VERSION = (IOS_NUMBER << 16) | IOS_RELEASE
 
 IOS_HEADER = """\
-// Written by tools/export_wiicompiled_layer.py from harvest-moon-ap-recomp; do not edit by hand.
+// Written by tools/export_wiicompiled_layer.py from rune-factory-frontier-recomp; do not edit by hand.
 // Escrito por tools/export_wiicompiled_layer.py; no editar a mano.
 //
-// GuestRegion::kForeignGameIosVersion: the IOS Harvest Moon: Animal Parade (RBIEE9) boots under, as
+// GuestRegion::kForeignGameIosVersion: the IOS Rune Factory: Frontier (RUFEMV) boots under, as
 // its number in the high half and its release in the low half.
 """
 
 FACTS_HEADER = """\
-// Written by tools/export_wiicompiled_layer.py from harvest-moon-ap-recomp; do not edit by hand.
+// Written by tools/export_wiicompiled_layer.py from rune-factory-frontier-recomp; do not edit by hand.
 // Escrito por tools/export_wiicompiled_layer.py; no editar a mano.
 //
-// GuestRegion::Facts for Harvest Moon: Animal Parade (RBIEE9): game ID, letter, game code, TV
+// GuestRegion::Facts for Rune Factory: Frontier (RUFEMV): game ID, letter, game code, TV
 // format, start of the MEM1 arena, and the setting.txt defaults for a new NAND.
 """
 
 ADDRESSES_HEADER = """\
-// Written by tools/export_wiicompiled_layer.py from harvest-moon-ap-recomp; do not edit by hand.
+// Written by tools/export_wiicompiled_layer.py from rune-factory-frontier-recomp; do not edit by hand.
 // Escrito por tools/export_wiicompiled_layer.py; no editar a mano.
 //
-// Mario Kart Wii's PAL address -> Harvest Moon: Animal Parade (RBIEE9). Sorted by the first column.
+// Mario Kart Wii's PAL address -> Rune Factory: Frontier (RUFEMV). Sorted by the first column.
 """
 
 NATIVES_HEADER = """\
-// Written by tools/export_wiicompiled_layer.py from harvest-moon-ap-recomp; do not edit by hand.
+// Written by tools/export_wiicompiled_layer.py from rune-factory-frontier-recomp; do not edit by hand.
 // Escrito por tools/export_wiicompiled_layer.py; no editar a mano.
 //
-// WiiCompiled's native registrations that have a counterpart in Harvest Moon: Animal Parade (RBIEE9),
+// WiiCompiled's native registrations that have a counterpart in Rune Factory: Frontier (RUFEMV),
 // at that game's addresses. Only the translator reads this file, to know which functions are native;
 // it is never compiled: the runtime registers the same functions through foreign_game_addresses.inc.
 // Solo lo lee el traductor; nunca se compila.
 """
 
 
-# A native for this game's own code: FOREIGN_GAME_NATIVE(RBIEE9, 8010FF04, Name, ret, (args), (call))
+# A native for this game's own code: FOREIGN_GAME_NATIVE(RUFEMV, 8010FF04, Name, ret, (args), (call))
 # in WiiCompiled's runtime (see runtime/include/hle_stubs.h). Its address is already this game's.
 GAME_NATIVE = re.compile(
-    r"FOREIGN_GAME_NATIVE\(\s*RBIEE9\s*,\s*(?P<address>[0-9A-Fa-f]{8})\s*,\s*(?P<rest>[^;]*?)\)\s*;"
+    r"FOREIGN_GAME_NATIVE\(\s*RUFEMV\s*,\s*(?P<address>[0-9A-Fa-f]{8})\s*,\s*(?P<rest>[^;]*?)\)\s*;"
 )
-# A wrapper around this game's own function: FOREIGN_GAME_WRAPPER(RBIEE9, 801DA5BC, Name). The
+# A wrapper around this game's own function: FOREIGN_GAME_WRAPPER(RUFEMV, 801DA5BC, Name). The
 # translator keeps the function (the wrapper calls it), so natives.cpp lists it as a wrapper.
 GAME_WRAPPER = re.compile(
-    r"FOREIGN_GAME_WRAPPER\(\s*RBIEE9\s*,\s*(?P<address>[0-9A-Fa-f]{8})\s*,\s*(?P<name>\w+)\s*\)\s*;"
+    r"FOREIGN_GAME_WRAPPER\(\s*RUFEMV\s*,\s*(?P<address>[0-9A-Fa-f]{8})\s*,\s*(?P<name>\w+)\s*\)\s*;"
 )
 
 

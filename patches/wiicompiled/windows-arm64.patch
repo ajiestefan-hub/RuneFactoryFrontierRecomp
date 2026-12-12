@@ -1,0 +1,336 @@
+diff --git a/Launcher/LocalBuild.ps1 b/Launcher/LocalBuild.ps1
+index 28a15fd..54c8727 100644
+--- a/Launcher/LocalBuild.ps1
++++ b/Launcher/LocalBuild.ps1
+@@ -116,9 +116,11 @@ $toolchain = Get-MkwBuildSafePath $Toolkit 'toolchain' 'CMake\bin\cmake.exe'
+ $cmake = Join-Path $toolchain 'CMake\bin\cmake.exe'
+ $ninja = Join-Path $toolchain 'Ninja\ninja.exe'
+ $toolchainBin = Join-Path $toolchain 'llvm-mingw\bin'
+-$cc = Join-Path $toolchainBin 'x86_64-w64-mingw32-clang.exe'
+-$cxx = Join-Path $toolchainBin 'x86_64-w64-mingw32-clang++.exe'
+-$windres = Join-Path $toolchainBin 'x86_64-w64-mingw32-windres.exe'
++$env:MKW_TARGET_PROCESSOR = Get-MkwToolchainProcessor $toolchainBin
++$triple = "$($env:MKW_TARGET_PROCESSOR)-w64-mingw32"
++$cc = Join-Path $toolchainBin "$triple-clang.exe"
++$cxx = Join-Path $toolchainBin "$triple-clang++.exe"
++$windres = Join-Path $toolchainBin "$triple-windres.exe"
+ $assets = Join-Path $Workspace 'Assets'
+ $generated = Join-Path $Workspace 'generated'
+ $functions = Join-Path $generated 'functions'
+diff --git a/Launcher/NativeBuildFlags.ps1 b/Launcher/NativeBuildFlags.ps1
+index 9cf4318..38c3d0f 100644
+--- a/Launcher/NativeBuildFlags.ps1
++++ b/Launcher/NativeBuildFlags.ps1
+@@ -205,6 +205,29 @@ function Invoke-Checked([string]$FilePath, [string[]]$Arguments, [string]$Descri
+     if ($exitCode -ne 0) { throw "$Description failed with exit code $exitCode." }
+ }
+ 
++function Get-MkwToolchainProcessor([string]$ToolchainBin) {
++    <#
++    The processor the portable llvm-mingw runs on, and so the one the game is built for: 'aarch64' for the
++    Windows on ARM toolkit, 'x86_64' otherwise. Read from the machine field of the compiler's PE header,
++    because both llvm-mingw packages carry cross compilers for every target.
++    #>
++    $clang = Join-Path $ToolchainBin 'clang-22.exe'
++    $stream = [IO.File]::OpenRead($clang)
++    try {
++        $header = New-Object byte[] 4096
++        [void]$stream.Read($header, 0, $header.Length)
++    } finally { $stream.Dispose() }
++    $machine = [BitConverter]::ToUInt16($header, [BitConverter]::ToInt32($header, 0x3C) + 4)
++    if ($machine -eq 0xAA64) { return 'aarch64' }
++    return 'x86_64'
++}
++
++function Get-MkwTargetProcessor {
++    # Set by the scripts that pick a toolchain, before any flags are built.
++    if ($env:MKW_TARGET_PROCESSOR) { return $env:MKW_TARGET_PROCESSOR }
++    return 'x86_64'
++}
++
+ function Get-MkwNativeFixedConfigureFlags {
+     <#
+     The path-independent half of the configure command line, identical on every machine, which is
+@@ -213,7 +236,7 @@ function Get-MkwNativeFixedConfigureFlags {
+     #>
+     return @(
+         '-DCMAKE_BUILD_TYPE=Release',
+-        '-DCMAKE_SYSTEM_PROCESSOR=x86_64',
++        ('-DCMAKE_SYSTEM_PROCESSOR=' + (Get-MkwTargetProcessor)),
+         '-DAURORA_DAWN_PROVIDER=package', '-DAURORA_SDL3_PROVIDER=vendor',
+         '-DCMAKE_POLICY_DEFAULT_CMP0168=NEW', '-DFETCHCONTENT_FULLY_DISCONNECTED=ON',
+         '-DAWK:FILEPATH='
+diff --git a/Launcher/Prepare-Dependencies.ps1 b/Launcher/Prepare-Dependencies.ps1
+index 227f974..aae199d 100644
+--- a/Launcher/Prepare-Dependencies.ps1
++++ b/Launcher/Prepare-Dependencies.ps1
+@@ -30,6 +30,14 @@ if (-not (Test-Path -LiteralPath $auroraCMake -PathType Leaf)) {
+ # Name = directory under the destination; FetchContent maps it back through
+ # FETCHCONTENT_SOURCE_DIR_<UPPERCASE NAME> (NativeBuildFlags.ps1), so the names are the declared
+ # FetchContent names, not the upstream project names.
++# MKW_PACKAGE_ARCH=arm64 takes the Windows on ARM build of the prebuilt Dawn package.
++$arm64 = $env:MKW_PACKAGE_ARCH -eq 'arm64'
++# aurora pins the digest of the x64 package only; the ARM64 one is pinned by this script alone.
++$dawnPins = @(@{ File = $auroraVersions; Text = '_aurora_dependency_version(AURORA_DAWN_VERSION "v20260807.225922"' })
++if (-not $arm64) {
++    $dawnPins += @{ File = $auroraDawn; Text = 'SHA256=42a7a295c87b2e8a36312e2f84a5823aac63325e8e1d271bc7ced6f83bfb075f' }
++}
++
+ $packages = @(
+     [pscustomobject]@{
+         Name = 'SDL'; File = 'SDL3-3.4.10.tar.gz'
+@@ -45,11 +53,11 @@ $packages = @(
+         Pins = @(@{ File = $auroraExtern; Text = 'https://github.com/abseil/abseil-cpp/archive/refs/tags/20240722.0.tar.gz' })
+     },
+     [pscustomobject]@{
+-        Name = 'dawn_prebuilt'; File = 'dawn-v20260807.225922-windows-amd64.tar.gz'
+-        Sha256 = '42a7a295c87b2e8a36312e2f84a5823aac63325e8e1d271bc7ced6f83bfb075f'
+-        Uris = @('https://github.com/encounter/dawn/releases/download/v20260807.225922/dawn-windows-amd64.tar.gz')
+-        Pins = @(@{ File = $auroraVersions; Text = '_aurora_dependency_version(AURORA_DAWN_VERSION "v20260807.225922"' },
+-                 @{ File = $auroraDawn; Text = 'SHA256=42a7a295c87b2e8a36312e2f84a5823aac63325e8e1d271bc7ced6f83bfb075f' })
++        Name = 'dawn_prebuilt'
++        File = if ($arm64) { 'dawn-v20260807.225922-windows-arm64.tar.gz' } else { 'dawn-v20260807.225922-windows-amd64.tar.gz' }
++        Sha256 = if ($arm64) { '764e7d9a12e3c8743211087dd184cb76342cbba4946fb81e89d8136560df5d89' } else { '42a7a295c87b2e8a36312e2f84a5823aac63325e8e1d271bc7ced6f83bfb075f' }
++        Uris = @(if ($arm64) { 'https://github.com/encounter/dawn/releases/download/v20260807.225922/dawn-windows-arm64.tar.gz' } else { 'https://github.com/encounter/dawn/releases/download/v20260807.225922/dawn-windows-amd64.tar.gz' })
++        Pins = $dawnPins
+     },
+     [pscustomobject]@{
+         Name = 'fmt'; File = 'fmt-12.1.0.tar.gz'
+diff --git a/Launcher/Prepare-NativePrebuilt.ps1 b/Launcher/Prepare-NativePrebuilt.ps1
+index 4f2616f..8856b67 100644
+--- a/Launcher/Prepare-NativePrebuilt.ps1
++++ b/Launcher/Prepare-NativePrebuilt.ps1
+@@ -47,9 +47,11 @@ $package = Full $OutputDirectory
+ $toolchainBin = Join-Path $portableTools 'llvm-mingw\bin'
+ $cmake = Join-Path $portableTools 'CMake\bin\cmake.exe'
+ $ninja = Join-Path $portableTools 'Ninja\ninja.exe'
+-$cc = Join-Path $toolchainBin 'x86_64-w64-mingw32-clang.exe'
+-$cxx = Join-Path $toolchainBin 'x86_64-w64-mingw32-clang++.exe'
+-$windres = Join-Path $toolchainBin 'x86_64-w64-mingw32-windres.exe'
++$env:MKW_TARGET_PROCESSOR = Get-MkwToolchainProcessor $toolchainBin
++$triple = "$($env:MKW_TARGET_PROCESSOR)-w64-mingw32"
++$cc = Join-Path $toolchainBin "$triple-clang.exe"
++$cxx = Join-Path $toolchainBin "$triple-clang++.exe"
++$windres = Join-Path $toolchainBin "$triple-windres.exe"
+ $clangBinary = Join-Path $toolchainBin 'clang-22.exe'
+ $runtimeSource = Join-Path $repoRoot 'runtime'
+ $auroraSource = Join-Path $repoRoot 'aurora-main'
+@@ -95,15 +97,20 @@ try {
+         if ($line -match '^([a-z0-9_]+)=(.*)$') { $meta[$Matches[1]] = $Matches[2] }
+     }
+     # The game-independent runtime ships precompiled too; it is outside the probe closure.
+-    if (-not $meta.ContainsKey('runtime_fingerprint')) {
++    # Only the x86_64 package carries the precompiled runtime. An AArch64 runtime is compiled on the
++    # player's computer for its own processor, because no one CPU baseline suits every ARM chip.
++    $carriesRuntime = $env:MKW_TARGET_PROCESSOR -eq 'x86_64'
++    if ($carriesRuntime -and -not $meta.ContainsKey('runtime_fingerprint')) {
+         throw 'The staging configure exported no runtime_fingerprint; the x86_64 package must carry the runtime archive.'
+     }
+ 
+     # mkw_np_probe links exactly what mkw_runtime_common and the public products
+     # link, so building it compiles the whole redistributable closure and nothing
+     # else - and a successful link proves the harvested archives are complete.
+-    Invoke-Checked $cmake @('--build', $stage, '--target', 'mkw_np_probe', '--target', 'mkw_runtime',
+-        '--parallel', "$Parallel") 'Building the aurora/third-party closure and the runtime' -LogPrefix 'MKWNP'
++    $buildTargets = @('--target', 'mkw_np_probe')
++    if ($carriesRuntime) { $buildTargets += @('--target', 'mkw_runtime') }
++    Invoke-Checked $cmake (@('--build', $stage) + $buildTargets + @('--parallel', "$Parallel")) `
++        'Building the aurora/third-party closure and the runtime' -LogPrefix 'MKWNP'
+ } finally {
+     $env:PATH = $oldPath
+ }
+@@ -240,12 +247,15 @@ foreach ($name in ($targets.Keys | Sort-Object)) {
+ }
+ if ($sharedImports.Count -eq 0) { throw 'No shared libraries were harvested; the SDL/zlib/libpng DLLs would be missing.' }
+ if ($dawnLinkerFile) { $linkerFileToReference[$dawnLinkerFile] = 'dawn::webgpu_dawn' }
+-$runtimeTarget = $targets['mkw_runtime']
+-if ($null -eq $runtimeTarget -or $runtimeTarget.Type -ne 'STATIC_LIBRARY' -or
+-    -not $linkerFileToReference.ContainsKey($runtimeTarget.LinkerFile)) {
+-    throw 'The runtime archive (mkw_runtime) was not built and harvested.'
++$runtimeArchiveReference = $null
++if ($carriesRuntime) {
++    $runtimeTarget = $targets['mkw_runtime']
++    if ($null -eq $runtimeTarget -or $runtimeTarget.Type -ne 'STATIC_LIBRARY' -or
++        -not $linkerFileToReference.ContainsKey($runtimeTarget.LinkerFile)) {
++        throw 'The runtime archive (mkw_runtime) was not built and harvested.'
++    }
++    $runtimeArchiveReference = $linkerFileToReference[$runtimeTarget.LinkerFile]
+ }
+-$runtimeArchiveReference = $linkerFileToReference[$runtimeTarget.LinkerFile]
+ 
+ # ---------------------------------------------------------------------------
+ # Rewrite the compile/link interface into workspace-relative tokens.
+@@ -309,7 +319,7 @@ $packageLinkItems = @($linkItems | ForEach-Object {
+     if (StartsWithPath $absolute $dependencyRoot) { return "`@DEPS`@/$(RelativeTo $absolute $dependencyRoot)" }
+     throw "Link item is neither a system library nor a harvested archive: $item"
+ })
+-if ($packageLinkItems -contains $runtimeArchiveReference) {
++if ($runtimeArchiveReference -and $packageLinkItems -contains $runtimeArchiveReference) {
+     throw 'The runtime archive leaked into the aurora link interface.'
+ }
+ 
+@@ -348,10 +358,14 @@ $generated.Add('')
+ $generated.Add("set(MKW_NP_DAWN_CONFIG_DIR `"$(ConvertTo-Token $meta['dawn_config_dir'] 'dawn')`")")
+ $generated.Add("set(MKW_NP_DAWN_VERSION `"$($meta['aurora_dawn_version'])`")")
+ $generated.Add('')
+-$generated.Add('# The precompiled game-independent runtime; RuntimeLibrary.cmake decides whether it applies.')
+-$generated.Add("set(MKW_NP_RUNTIME_ARCHIVE `"$runtimeArchiveReference`")")
+-$generated.Add("set(MKW_NP_RUNTIME_FINGERPRINT `"$($meta['runtime_fingerprint'])`")")
+-$generated.Add("set(MKW_NP_RUNTIME_CPU_PROFILE `"$($meta['runtime_cpu_profile'])`")")
++if ($carriesRuntime) {
++    $generated.Add('# The precompiled game-independent runtime; RuntimeLibrary.cmake decides whether it applies.')
++    $generated.Add("set(MKW_NP_RUNTIME_ARCHIVE `"$runtimeArchiveReference`")")
++    $generated.Add("set(MKW_NP_RUNTIME_FINGERPRINT `"$($meta['runtime_fingerprint'])`")")
++    $generated.Add("set(MKW_NP_RUNTIME_CPU_PROFILE `"$($meta['runtime_cpu_profile'])`")")
++} else {
++    $generated.Add('# AArch64: the runtime is compiled on the player''s computer for its own processor.')
++}
+ $generated.Add('')
+ $generated.Add('# Shared third-party libraries keep imported SHARED targets so that')
+ $generated.Add('# $<TARGET_RUNTIME_DLLS> still copies them next to the game executable.')
+diff --git a/Launcher/Prepare-PortableTools.ps1 b/Launcher/Prepare-PortableTools.ps1
+index 30dda2a..9ef91f4 100644
+--- a/Launcher/Prepare-PortableTools.ps1
++++ b/Launcher/Prepare-PortableTools.ps1
+@@ -4,7 +4,10 @@ param([string]$Destination)
+ $ErrorActionPreference = 'Stop'
+ Set-StrictMode -Version 3.0
+ 
+-$packages = @(
++# MKW_PACKAGE_ARCH=arm64 prepares the toolkit that runs natively on Windows on ARM; anything else is x64.
++$arm64 = $env:MKW_PACKAGE_ARCH -eq 'arm64'
++
++$x64Packages = @(
+     [pscustomobject]@{
+         Name = 'llvm-mingw'; File = 'llvm-mingw-20260616-ucrt-x86_64.zip'
+         Uri = 'https://github.com/mstorsjo/llvm-mingw/releases/download/20260616/llvm-mingw-20260616-ucrt-x86_64.zip'
+@@ -25,6 +28,28 @@ $packages = @(
+     }
+ )
+ 
++$arm64Packages = @(
++    [pscustomobject]@{
++        Name = 'llvm-mingw'; File = 'llvm-mingw-20260616-ucrt-aarch64.zip'
++        Uri = 'https://github.com/mstorsjo/llvm-mingw/releases/download/20260616/llvm-mingw-20260616-ucrt-aarch64.zip'
++        Sha256 = '312593669435bd0bfc1a43ac3fba23c8b27e0610bade88b2738e5a01702a99ba'
++        Root = 'llvm-mingw-20260616-ucrt-aarch64'
++    },
++    [pscustomobject]@{
++        Name = 'CMake'; File = 'cmake-4.3.3-windows-arm64.zip'
++        Uri = 'https://github.com/Kitware/CMake/releases/download/v4.3.3/cmake-4.3.3-windows-arm64.zip'
++        Sha256 = 'db6e902b5ba6a08d0abed136763c4bd95adda17e882d659c0f5d14fe158f7395'
++        Root = 'cmake-4.3.3-windows-arm64'
++    },
++    [pscustomobject]@{
++        Name = 'Ninja'; File = 'ninja-winarm64-1.13.2.zip'
++        Uri = 'https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-winarm64.zip'
++        Sha256 = 'e52f0bdef9dfb1003229dbd6508a508c4073fd017247002adc66e5e806cb0391'
++        Root = $null
++    }
++)
++$packages = if ($arm64) { $arm64Packages } else { $x64Packages }
++
+ if (-not $Destination) { $Destination = Join-Path $PSScriptRoot 'artifacts\portable-tools' }
+ $Destination = [IO.Path]::GetFullPath($Destination)
+ $downloads = Join-Path $PSScriptRoot 'artifacts\downloads'
+diff --git a/Launcher/Test-Recompilation.ps1 b/Launcher/Test-Recompilation.ps1
+index 6d06cf8..f553a02 100644
+--- a/Launcher/Test-Recompilation.ps1
++++ b/Launcher/Test-Recompilation.ps1
+@@ -129,14 +129,16 @@ foreach ($address in @($entry)) {
+ Invoke-Checked $dotnet @($translator, 'generate-data-init', '--project', $manifest) 'Generating synthetic data and runtime configuration'
+ Invoke-Checked $dotnet @($translator, 'emit-build-shards', '--project', $manifest) 'Emitting the production build graph'
+ 
++$env:MKW_TARGET_PROCESSOR = Get-MkwToolchainProcessor $compilerBin
++$triple = "$($env:MKW_TARGET_PROCESSOR)-w64-mingw32"
+ $nativeBuild = Join-Path $stage 'native-build'
+ $oldPath = $env:PATH
+ try {
+     $env:PATH = Get-MkwToolchainPath $portableTools
+     $configure = Get-MkwNativeConfigureArguments -SourceDirectory (Join-Path $stage 'runtime') -BuildDirectory $nativeBuild `
+-        -Ninja $ninja -CCompiler (Join-Path $compilerBin 'x86_64-w64-mingw32-clang.exe') `
+-        -CxxCompiler (Join-Path $compilerBin 'x86_64-w64-mingw32-clang++.exe') `
+-        -ResourceCompiler (Join-Path $compilerBin 'x86_64-w64-mingw32-windres.exe') `
++        -Ninja $ninja -CCompiler (Join-Path $compilerBin "$triple-clang.exe") `
++        -CxxCompiler (Join-Path $compilerBin "$triple-clang++.exe") `
++        -ResourceCompiler (Join-Path $compilerBin "$triple-windres.exe") `
+         -DependenciesDirectory $dependencies -AdditionalArguments @('-DMKW_BUILD_PRODUCTS=ON', "-DMKW_X86_CPU_PROFILE=$X86CpuProfile")
+     Invoke-Checked $cmake $configure 'Configuring the production Windows runtime' `
+         -WaitForProcessTree $false
+diff --git a/runtime/cmake/PublicProducts.cmake b/runtime/cmake/PublicProducts.cmake
+index 70b4a4d..f0b6cbf 100644
+--- a/runtime/cmake/PublicProducts.cmake
++++ b/runtime/cmake/PublicProducts.cmake
+@@ -228,20 +228,28 @@ function(mkw_configure_product target)
+         target_link_libraries(${target} PRIVATE mkw::libco ${CMAKE_DL_LIBS})
+     endif()
+     if(MKW_PLATFORM_WINDOWS)
+-        # The runtime DLLs the product loads come from the x86_64 target sysroot beside the
+-        # compiler's bin directory (llvm-mingw/x86_64-w64-mingw32/bin), resolved from the compiler path
++        # The runtime DLLs the product loads come from the target sysroot beside the compiler's bin
++        # directory (llvm-mingw/x86_64-w64-mingw32/bin, or aarch64-w64-mingw32/bin when the game is
++        # built for ARM64, which is all an ARM64 package keeps of llvm-mingw), resolved from the compiler path
+         # instead of spawning the compiler for each DLL and product. The host compiler's own bin
+         # copies are deliberately never used: they belong to the compiler, not to the target.
+         if(NOT DEFINED MKW_LLVM_MINGW_TARGET_BIN)
+             get_filename_component(mkw_compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+             get_filename_component(mkw_llvm_mingw_root "${mkw_compiler_bin}" DIRECTORY)
+-            set(MKW_LLVM_MINGW_TARGET_BIN "${mkw_llvm_mingw_root}/x86_64-w64-mingw32/bin")
++            get_filename_component(mkw_compiler_name "${CMAKE_CXX_COMPILER}" NAME)
++            if(mkw_compiler_name MATCHES "^aarch64-" OR
++               (NOT mkw_compiler_name MATCHES "^x86_64-" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$"))
++                set(mkw_llvm_mingw_target "aarch64-w64-mingw32")
++            else()
++                set(mkw_llvm_mingw_target "x86_64-w64-mingw32")
++            endif()
++            set(MKW_LLVM_MINGW_TARGET_BIN "${mkw_llvm_mingw_root}/${mkw_llvm_mingw_target}/bin")
+         endif()
+         foreach(runtime_dll libc++.dll libunwind.dll)
+             set(runtime_dll_path "${MKW_LLVM_MINGW_TARGET_BIN}/${runtime_dll}")
+             if(NOT EXISTS "${runtime_dll_path}")
+                 message(FATAL_ERROR
+-                    "llvm-mingw x86_64 target runtime DLL not found: ${runtime_dll_path}")
++                    "llvm-mingw target runtime DLL not found: ${runtime_dll_path}")
+             endif()
+             add_custom_command(TARGET ${target} POST_BUILD
+                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
+diff --git a/runtime/src/perf_stats.cpp b/runtime/src/perf_stats.cpp
+index 2def00b..f9f8dec 100644
+--- a/runtime/src/perf_stats.cpp
++++ b/runtime/src/perf_stats.cpp
+@@ -174,10 +174,20 @@ void RecordHistory(Clock::time_point now, Clock::duration wait, const FrameTimin
+     g_historyLast = now;
+ }
+ 
+-// CPU time used by the calling thread, or -1 if unavailable: TSC cycles on Windows (GetThreadTimes
+-// only charges whole scheduler ticks, too coarse for one window), nanoseconds elsewhere.
++// CPU time used by the calling thread, or -1 if unavailable: TSC cycles on Windows x64 (GetThreadTimes
++// only charges whole scheduler ticks, too coarse for one window), nanoseconds elsewhere. Windows on ARM
++// has no TSC to read, so there it takes GetThreadTimes' 100 ns units, coarse as they are.
+ int64_t ThreadCpuTicks() noexcept {
+-#if defined(_WIN32)
++#if defined(_WIN32) && !(defined(__x86_64__) || defined(_M_X64))
++    FILETIME created{}, exited{}, kernel{}, user{};
++    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) {
++        return -1;
++    }
++    const auto ticks = [](const FILETIME& time) {
++        return (static_cast<int64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
++    };
++    return ticks(kernel) + ticks(user);
++#elif defined(_WIN32)
+     ULONG64 cycles = 0;
+     return QueryThreadCycleTime(GetCurrentThread(), &cycles) ? static_cast<int64_t>(cycles) : -1;
+ #else
+@@ -191,7 +201,10 @@ int64_t ThreadCpuTicks() noexcept {
+ 
+ // ThreadCpuTicks per millisecond over the window ending now, or 0 when not yet known.
+ double TicksPerMs(Clock::time_point now) noexcept {
+-#if defined(_WIN32)
++#if defined(_WIN32) && !(defined(__x86_64__) || defined(_M_X64))
++    (void)now;
++    return 1e4; // GetThreadTimes counts in 100 ns units
++#elif defined(_WIN32)
+     const int64_t tsc = static_cast<int64_t>(__rdtsc());
+     const double ms = std::chrono::duration<double, std::milli>(now - g_window.logged).count();
+     const double rate = g_window.logged != Clock::time_point{} && ms > 0 ? (tsc - g_window.loggedTsc) / ms : 0;

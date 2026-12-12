@@ -1,0 +1,111 @@
+diff --git a/cmake/aurora_gx.cmake b/cmake/aurora_gx.cmake
+index 8e58167..46babd0 100644
+--- a/cmake/aurora_gx.cmake
++++ b/cmake/aurora_gx.cmake
+@@ -32,6 +32,7 @@ add_library(aurora_gx STATIC
+         ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/dl.cpp
+         ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/fifo.cpp
+         ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/gx.cpp
++        ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/save_state.cpp
+         ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/texture.cpp
+         ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/pipeline.cpp
+         ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/readback.cpp
+diff --git a/lib/gx/save_state.cpp b/lib/gx/save_state.cpp
+new file mode 100644
+index 0000000..68e7c54
+--- /dev/null
++++ b/lib/gx/save_state.cpp
+@@ -0,0 +1,93 @@
++#include "gx.hpp"
++
++#include "command_processor.hpp"
++#include "texture.hpp"
++
++#include <cstring>
++#include <type_traits>
++
++// Save states (the runtime's save_states.cpp): the decoded GX state as bytes, which the runtime
++// writes into its state file and gives back to a later run of the same build. Only what the game
++// set is kept: the GPU resources bound now (textures, EFB copies, the draws held for wide picture)
++// stay as they are and are redone from the restored state, the texture and draw caches are dropped,
++// since guest memory changed under them, and the view settings of this run (viewport policy, wide
++// picture) stay. The render viewport and scissor are worked out again from the game's, for this
++// run's window and resolution. Both run on the GX worker, between draws.
++namespace aurora::gx::save_state {
++namespace {
++
++// Every field the game sets, one after the other. Pointers in them point into guest memory, which
++// is at the same place in every run. Each is plain values: nothing it owns (the check below), so its
++// bytes are all of it.
++#define AURORA_SAVE_STATE_FIELDS(X)                                                                                    \
++  X(pnMtx) X(currentPnMtx) X(proj) X(projType) X(fog) X(zTextureBias) X(zTextureOp) X(zTextureFormat) X(cullMode)      \
++  X(lineWidth) X(pointSize) X(lineTexOffset) X(pointTexOffset) X(lineHalfAspect) X(blendMode) X(blendFacSrc)           \
++  X(blendFacDst) X(blendOp) X(depthFunc) X(clearColor) X(clearDepth) X(pixelFmt) X(zFmt) X(zCompLocBeforeTex)           \
++  X(dstAlpha) X(alphaCompare) X(colorRegs) X(kcolors) X(colorChannelConfig) X(colorChannelState) X(lights)             \
++  X(tevStages) X(loadedTextures) X(loadedTluts) X(texMtxs) X(ptTexMtxs) X(tcgs) X(texCoordScales) X(vtxDesc)           \
++  X(vtxFmts) X(tevSwapTable) X(indStages) X(indTexMtxs) X(arrays) X(depthCompare) X(depthUpdate) X(colorUpdate)        \
++  X(alphaUpdate) X(numChans) X(numIndStages) X(numTevStages) X(numTexGens) X(dualTex) X(frontOffset) X(frontScale)     \
++  X(backOffset) X(backScale) X(clamp) X(orthoDrawFillsWidth) X(orthoDrawClearOfCopies) X(texCopiesThisFrame)           \
++  X(texCopiesFramesBefore) X(texCopyAreaThisFrame) X(texCopyAreaLastFrame) X(orthoDrawArea) X(logicalViewport)         \
++  X(logicalScissor) X(scissorOffsetX) X(scissorOffsetY) X(texCopySrc) X(texCopyFmt) X(texCopyDstWidth)                 \
++  X(texCopyDstHeight) X(texCopyDstWide) X(texCopyDest) X(bpRegCache) X(bpRegValid) X(cpRegCache) X(cpRegValid)         \
++  X(xfRegCache) X(xfRegValid)
++
++#define AURORA_SAVE_STATE_CHECK(field)                                                                                 \
++  static_assert(std::is_trivially_destructible_v<decltype(GXState::field)>, "GXState::" #field " owns something");
++AURORA_SAVE_STATE_FIELDS(AURORA_SAVE_STATE_CHECK)
++#undef AURORA_SAVE_STATE_CHECK
++
++#define AURORA_SAVE_STATE_SIZE(field) +sizeof(GXState::field)
++constexpr size_t kStateBytes = 0 AURORA_SAVE_STATE_FIELDS(AURORA_SAVE_STATE_SIZE);
++#undef AURORA_SAVE_STATE_SIZE
++
++constexpr uint32_t kMagic = 0x47585331; // "GXS1"
++
++} // namespace
++
++void capture(std::vector<uint8_t>& out) noexcept {
++  const uint32_t header[2] = {kMagic, static_cast<uint32_t>(kStateBytes)};
++  out.resize(sizeof(header) + kStateBytes);
++  uint8_t* at = out.data();
++  std::memcpy(at, header, sizeof(header));
++  at += sizeof(header);
++#define AURORA_SAVE_STATE_WRITE(field)                                                                                 \
++  std::memcpy(at, &g_gxState.field, sizeof(g_gxState.field));                                                          \
++  at += sizeof(g_gxState.field);
++  AURORA_SAVE_STATE_FIELDS(AURORA_SAVE_STATE_WRITE)
++#undef AURORA_SAVE_STATE_WRITE
++}
++
++bool restore(const uint8_t* data, size_t size) noexcept {
++  uint32_t header[2] = {};
++  if (data == nullptr || size != sizeof(header) + kStateBytes) {
++    return false;
++  }
++  std::memcpy(header, data, sizeof(header));
++  if (header[0] != kMagic || header[1] != kStateBytes) {
++    return false;
++  }
++  const uint8_t* at = data + sizeof(header);
++#define AURORA_SAVE_STATE_READ(field)                                                                                  \
++  std::memcpy(&g_gxState.field, at, sizeof(g_gxState.field));                                                          \
++  at += sizeof(g_gxState.field);
++  AURORA_SAVE_STATE_FIELDS(AURORA_SAVE_STATE_READ)
++#undef AURORA_SAVE_STATE_READ
++
++  // The vertex arrays' places in this frame's buffers are not the ones of the frame that saved.
++  for (auto& array : g_gxState.arrays) {
++    array.cachedRange = {};
++  }
++  g_gxState.dirty = DirtyAll;
++  g_gxState.clearVtxSizeCache();
++  // The game's viewport and scissor, mapped to this run's window, resolution and view settings.
++  set_logical_viewport(g_gxState.logicalViewport);
++  set_logical_scissor(g_gxState.logicalScissor);
++  texture::invalidate_sources();
++  clear_static_texture_cache();
++  fifo::clear_draw_cache();
++  return true;
++}
++
++} // namespace aurora::gx::save_state

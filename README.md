@@ -13,8 +13,9 @@ and the *Magical Melody* recompilation ([HMMMGC](https://github.com/RodoLy/hmmmg
 (`sys/main.dol` SHA-1 `a6b300b1534efffa687ab2d47302b7df424b435b`).
 
 > [!WARNING]
-> **Early work in progress.** The function map and native address tables are
-> done; the first build has not happened yet. Nothing here is playable today.
+> **Early work in progress.** The first build compiles and boots to
+> graphics initialisation (all 76 static constructors execute); it is
+> not playable yet. See [docs/BUILDING-WINDOWS.md](docs/BUILDING-WINDOWS.md).
 
 ## Status
 
@@ -22,16 +23,16 @@ and the *Magical Melody* recompilation ([HMMMGC](https://github.com/RodoLy/hmmmg
 |---|---|
 | 1. Dump & identify disc | ✅ RUFEMV (USA), revision 0, IOS33 |
 | 2. Analysis (REA + Ghidra) | ✅ 12,817 functions, RVL SDK 2007–2008 |
-| 3. Template adaptation | 🔄 function map + address tables done, first build next |
-| 4. Incremental fixes | ⏳ graphics, audio, input, save |
+| 3. Template adaptation | ✅ map + address tables + first build boots to graphics init |
+| 4. Incremental fixes | 🔄 title screen on a real GPU, then graphics, audio, input, save |
 
 - Function map: **15,727 functions** (`config/RUFEMV/symbols.txt`), all 7,339
   `extabindex` entries agree, no overlaps.
 - **1,627 named SDK functions** (signature database + Mario Kart Wii map).
 - WiiCompiled map: `wiicompiled/RUFEMV-MAP.txt` (15,767 functions).
 - Native address tables: `wiicompiled/RUFEMV-*-addresses.txt` —
-  108 of 122 relevant rows proven; rows that are not proven are marked `-`
-  with the reason, never guessed.
+  108 of 122 relevant rows proven, plus runtime slots where the native
+  code needs an address this game does not have (marked as such).
 
 ## Layout
 

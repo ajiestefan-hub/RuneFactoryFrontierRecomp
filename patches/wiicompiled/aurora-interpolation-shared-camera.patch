@@ -1,0 +1,441 @@
+diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
+index cedee6c..48ac63e 100644
+--- a/lib/gx/command_processor.cpp
++++ b/lib/gx/command_processor.cpp
+@@ -779,6 +779,19 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, const u8*
+       Mat4x4<float> projection;
+       std::memcpy(&projection, uniformData + projectionOffset, sizeof(projection));
+ 
++      // Texgens that project the position or normal through a matrix of the block. Their output moves
++      // with the scene; a texture coordinate run through a matrix (a scrolling or flipbook texture) does not.
++      uint32_t spatialTexMatrices = 0;
++      for (size_t i = 0; i < cache.config.shaderConfig.tcgs.size(); ++i) {
++        const auto& tcg = cache.config.shaderConfig.tcgs[i];
++        if (!cache.shaderInfo.sampledTexCoords.test(i) || (tcg.type != GX_TG_MTX2x4 && tcg.type != GX_TG_MTX3x4) ||
++            (tcg.src != GX_TG_POS && tcg.src != GX_TG_NRM) || cache.shaderInfo.indexAttr.test(GX_VA_TEX0MTXIDX + i)) {
++          continue;
++        }
++        if (const u32 slot = static_cast<u32>(tcg.mtx) / 3; slot < MaxPnMtx + MaxTexMtx) {
++          spatialTexMatrices |= 1u << slot;
++        }
++      }
+       const HashType drawShape = static_cast<HashType>(vtxCount) | (static_cast<HashType>(prim) << 16) |
+                                  (static_cast<HashType>(fmt) << 24);
+       const HashType pipelineSignature = xxh3_hash(cache.pipelineRef, drawShape);
+@@ -801,6 +814,7 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, const u8*
+               .normalOffset = normalOffset,
+               .currentMatrix = std::min<size_t>(state.currentPnMtx, MaxPnMtx - 1),
+               .indexedMatrices = indexedMatrices,
++              .spatialTexMatrices = spatialTexMatrices,
+           });
+       if (ranges[0].size != 0) {
+         cache.interpUniformBase = ranges[0].offset;
+diff --git a/lib/gx/frame_interpolation.cpp b/lib/gx/frame_interpolation.cpp
+index a6da8bf..33bcbb5 100644
+--- a/lib/gx/frame_interpolation.cpp
++++ b/lib/gx/frame_interpolation.cpp
+@@ -48,6 +48,12 @@ std::atomic_uint32_t s_diagFrozenMoved{0};
+ std::atomic_uint32_t s_diagFrozenTurned{0};
+ // Matched draws interpolated along the camera-rotation arc.
+ std::atomic_uint32_t s_diagArc{0};
++// One-matrix draws with no partner of their own, and how many of them followed the camera of a
++// matched draw, summed over a log window (see log_camera_borrow_window).
++uint64_t s_borrowWindowFrames = 0;
++uint64_t s_borrowWindowUnmatched = 0;
++uint64_t s_borrowWindowBorrowed = 0;
++uint32_t s_borrowWindowPeakUnmatched = 0;
+ std::atomic_bool s_diagEligible{false};
+ std::atomic_bool s_diagReplaySafe{true};
+ std::atomic_uint64_t s_diagFramesSealed{0};
+@@ -167,6 +173,10 @@ struct FrameTransformSnapshot {
+     std::array<HashType, MaxPnMtx> slotHash{};
+   };
+   std::unique_ptr<IndexedMatrices> indexedMatrices;
++  // The block's position/texture matrices that a texgen projects through (see
++  // InterpolatedUniformLayout::spatialTexMatrices), copied only for the draws that have any.
++  uint32_t spatialTexMask = 0;
++  std::unique_ptr<std::array<Mat3x4<float>, MaxPnMtx + MaxTexMtx>> spatialTexMatrices;
+ };
+ 
+ struct FrameTransformEntry {
+@@ -229,18 +239,19 @@ void recycle_transform_entries(std::vector<FrameTransformEntry>& entries) noexce
+   entries.clear();
+ }
+ 
+-// Whether the frame in s_previousFrameTransforms recorded any palette draw;
+-// record_interpolation_draw uses it to decide whether staging can pay off.
++// Whether the frame in s_previousFrameTransforms recorded any palette draw, or any one-matrix
++// draw; record_interpolation_draw uses them to decide whether staging can pay off.
+ bool s_previousFrameHasIndexedMatrices = false;
++bool s_previousFrameHasSingleMatrices = false;
+ 
+ // Hands the frame that just sealed to the next frame's matching and returns
+ // the retiring one's matrix blocks to the pool.
+ void retire_frame_transforms() noexcept {
+-  s_previousFrameHasIndexedMatrices =
+-      std::any_of(s_currentFrameTransforms.begin(), s_currentFrameTransforms.end(),
+-                  [](const FrameTransformEntry& entry) noexcept {
+-                    return static_cast<bool>(entry.transform.indexedMatrices);
+-                  });
++  s_previousFrameHasIndexedMatrices = false;
++  s_previousFrameHasSingleMatrices = false;
++  for (const auto& entry : s_currentFrameTransforms) {
++    (entry.transform.indexedMatrices ? s_previousFrameHasIndexedMatrices : s_previousFrameHasSingleMatrices) = true;
++  }
+   s_previousFrameTransforms.swap(s_currentFrameTransforms);
+   recycle_transform_entries(s_currentFrameTransforms);
+ }
+@@ -313,6 +324,104 @@ HashType stable_identity(const FrameInterpolationDrawIdentity& identity) noexcep
+                           identity.matrixTopology);
+ }
+ 
++// The camera a one-matrix draw is placed with: its position and normal matrices in its viewport.
++// Geometry the game builds in world space every frame (a shadow laid over the ground, whose vertex
++// count changes as it drapes over a ledge) has no partner of its own, but it uses the very matrix of
++// the ground it lies on, which did match. Following that draw's motion keeps it on the ground in the
++// inserted frames instead of leaving it at the end pose, where the interpolated ground hides it.
++HashType camera_source_key(const FrameTransformSnapshot& transform) noexcept {
++  return xxh3_hash_s(&transform.position, sizeof(transform.position),
++                     xxh3_hash_s(&transform.normal, sizeof(transform.normal), transform.viewportIdentity));
++}
++
++bool same_single_matrices(const FrameTransformSnapshot& lhs, const FrameTransformSnapshot& rhs) noexcept {
++  return lhs.viewportIdentity == rhs.viewportIdentity &&
++         std::memcmp(&lhs.position, &rhs.position, sizeof(lhs.position)) == 0 &&
++         std::memcmp(&lhs.normal, &rhs.normal, sizeof(lhs.normal)) == 0;
++}
++
++constexpr uint64_t kBorrowLogWindowFrames = 300;
++
++// Reports, about every ten seconds at 30 FPS, how many draws had no partner of their own and how
++// many of those followed a matched draw's camera. Quiet while every draw pairs.
++void log_camera_borrow_window(uint32_t unmatched, uint32_t borrowed) noexcept {
++  ++s_borrowWindowFrames;
++  s_borrowWindowUnmatched += unmatched;
++  s_borrowWindowBorrowed += borrowed;
++  s_borrowWindowPeakUnmatched = std::max(s_borrowWindowPeakUnmatched, unmatched);
++  if (s_borrowWindowFrames < kBorrowLogWindowFrames) {
++    return;
++  }
++  if (s_borrowWindowUnmatched != 0) {
++    Log.info("unpaired one-matrix draws, last {} frames: {} in all (up to {} in one frame), {} followed the "
++             "camera of a matched draw with the same matrix, {} stayed at the end pose",
++             s_borrowWindowFrames, s_borrowWindowUnmatched, s_borrowWindowPeakUnmatched, s_borrowWindowBorrowed,
++             s_borrowWindowUnmatched - s_borrowWindowBorrowed);
++  }
++  s_borrowWindowFrames = 0;
++  s_borrowWindowUnmatched = 0;
++  s_borrowWindowBorrowed = 0;
++  s_borrowWindowPeakUnmatched = 0;
++}
++
++bool blendable_texture_matrix(const Mat3x4<float>& matrix) noexcept {
++  for (const auto* row : {&matrix.m0, &matrix.m1, &matrix.m2}) {
++    for (size_t column = 0; column < 4; ++column) {
++      if (!std::isfinite((*row)[column])) {
++        return false;
++      }
++    }
++  }
++  return true;
++}
++
++// One frame of the texgen-matrix count: draws that project through a matrix of their block, those
++// whose matrix moved since their partner's, and those blended in the inserted frames.
++struct TexMatrixWindowFrame {
++  uint32_t draws = 0;
++  uint32_t moved = 0;
++  uint32_t blended = 0;
++  int sampleSlot = -1;
++  float sampleShift = 0.f;
++  float maxShift = 0.f;
++};
++
++uint64_t s_texWindowFrames = 0;
++uint64_t s_texWindowDraws = 0;
++uint64_t s_texWindowMoved = 0;
++uint64_t s_texWindowBlended = 0;
++int s_texWindowSampleSlot = -1;
++float s_texWindowSampleShift = 0.f;
++float s_texWindowMaxShift = 0.f;
++
++void log_texture_matrix_window(const TexMatrixWindowFrame& frame) noexcept {
++  ++s_texWindowFrames;
++  s_texWindowDraws += frame.draws;
++  s_texWindowMoved += frame.moved;
++  s_texWindowBlended += frame.blended;
++  s_texWindowMaxShift = std::max(s_texWindowMaxShift, frame.maxShift);
++  if (s_texWindowSampleSlot < 0 && frame.sampleSlot >= 0) {
++    s_texWindowSampleSlot = frame.sampleSlot;
++    s_texWindowSampleShift = frame.sampleShift;
++  }
++  if (s_texWindowFrames < kBorrowLogWindowFrames) {
++    return;
++  }
++  if (s_texWindowDraws != 0) {
++    Log.info("texgen matrices projecting position or normal, last {} frames: {} draws, {} moved since the previous "
++             "frame, {} blended in the inserted frames (first moved: postex_mtx[{}], shift {:.4f}; largest shift {:.4f})",
++             s_texWindowFrames, s_texWindowDraws, s_texWindowMoved, s_texWindowBlended, s_texWindowSampleSlot,
++             s_texWindowSampleShift, s_texWindowMaxShift);
++  }
++  s_texWindowFrames = 0;
++  s_texWindowDraws = 0;
++  s_texWindowMoved = 0;
++  s_texWindowBlended = 0;
++  s_texWindowSampleSlot = -1;
++  s_texWindowSampleShift = 0.f;
++  s_texWindowMaxShift = 0.f;
++}
++
+ float dot3(const std::array<float, 3>& a, const std::array<float, 3>& b) noexcept {
+   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+ }
+@@ -555,6 +664,14 @@ struct PreparedTransformInterpolation {
+   // its matrices from a sibling, that is the sibling's partner.
+   size_t previousProjectionEntry = kNoPreparedPair;
+   bool indexedValid = false;
++  // A draw that borrowed a matched draw's camera but has a projection of its own (a decal pulled
++  // toward the eye, say) keeps that offset: it starts from its own projection moved by the
++  // source's change, not from the source's projection.
++  bool ownPreviousProjection = false;
++  Mat4x4<float> previousProjection{};
++  // Texgen matrices blended alongside the transforms, from the draw's own partner.
++  uint32_t blendedTexMask = 0;
++  size_t texPartnerEntry = kNoPreparedPair;
+ 
+   PreparedTransformInterpolation() {
+     indexedPairOffsets.fill(kNoPreparedPair);
+@@ -1444,6 +1561,45 @@ void finalize_frame_interpolation() noexcept {
+       runStart = runEnd;
+     }
+ 
++    // Cameras of matched one-matrix pairs, keyed by the current matrices, for the one-matrix draws
++    // with no partner of their own (see camera_source_key). Matched draws that share a current
++    // matrix but came from different ones leave no single motion to follow, so that key is dropped.
++    struct CameraSource {
++      size_t previous = SIZE_MAX;
++      size_t current = SIZE_MAX;
++      bool ambiguous = false;
++    };
++    static std::unordered_map<HashType, CameraSource> cameraSources;
++    cameraSources.clear();
++    uint32_t unmatchedSingle = 0;
++    uint32_t borrowedSingle = 0;
++    for (size_t currentIndex = 0; currentIndex < currentToPrevious.size(); ++currentIndex) {
++      if (currentToPrevious[currentIndex] == SIZE_MAX &&
++          !s_currentFrameTransforms[currentIndex].transform.indexedMatrices) {
++        ++unmatchedSingle;
++      }
++    }
++    if (unmatchedSingle != 0) {
++      for (size_t currentIndex = 0; currentIndex < currentToPrevious.size(); ++currentIndex) {
++        const size_t previousIndex = currentToPrevious[currentIndex];
++        if (previousIndex == SIZE_MAX) {
++          continue;
++        }
++        const auto& current = s_currentFrameTransforms[currentIndex].transform;
++        const auto& previous = s_previousFrameTransforms[previousIndex].transform;
++        if (current.indexedMatrices || previous.indexedMatrices) {
++          continue;
++        }
++        const auto [it, inserted] = cameraSources.try_emplace(camera_source_key(current),
++                                                              CameraSource{previousIndex, currentIndex, false});
++        if (!inserted && !it->second.ambiguous &&
++            (!same_single_matrices(s_currentFrameTransforms[it->second.current].transform, current) ||
++             !same_single_matrices(s_previousFrameTransforms[it->second.previous].transform, previous))) {
++          it->second.ambiguous = true;
++        }
++      }
++    }
++
+     for (const auto& task : s_pendingUniformInterpolations) {
+       if (task.currentTransformIndex >= preparedTransformState.size() ||
+           preparedTransformState[task.currentTransformIndex] != 0) {
+@@ -1484,6 +1640,29 @@ void finalize_frame_interpolation() noexcept {
+       } else {
+         const size_t previousTransformIndex = currentToPrevious[task.currentTransformIndex];
+         if (previousTransformIndex >= s_previousFrameTransforms.size()) {
++          const auto source = cameraSources.find(camera_source_key(current));
++          if (source == cameraSources.end() || source->second.ambiguous) {
++            continue;
++          }
++          const auto& sourceCurrent = s_currentFrameTransforms[source->second.current].transform;
++          if (!same_single_matrices(sourceCurrent, current)) {
++            continue;
++          }
++          const auto& sourcePrevious = s_previousFrameTransforms[source->second.previous].transform;
++          prepared.previousProjectionEntry = source->second.previous;
++          if (std::memcmp(&sourceCurrent.projection, &current.projection, sizeof(current.projection)) != 0) {
++            prepared.previousProjection = current.projection;
++            for (size_t row = 0; row < 4; ++row) {
++              for (size_t column = 0; column < 4; ++column) {
++                prepared.previousProjection[row][column] +=
++                    sourcePrevious.projection[row][column] - sourceCurrent.projection[row][column];
++              }
++            }
++            prepared.ownPreviousProjection = true;
++          }
++          prepared.nonIndexedPairOffset = appendPreparedPair(sourcePrevious.position, current.position,
++                                                             sourcePrevious.normal, current.normal, false);
++          ++borrowedSingle;
+           continue;
+         }
+         const auto& previous = s_previousFrameTransforms[previousTransformIndex].transform;
+@@ -1492,10 +1671,68 @@ void finalize_frame_interpolation() noexcept {
+             previous.position, current.position, previous.normal, current.normal, false);
+       }
+     }
++    // Texgen matrices that project the position or normal (a shadow or light laid over the ground)
++    // follow the scene, so a draw paired with itself blends them as well. Left as they were, the
++    // inserted frame put such a shadow where the next frame has it while the ground and the one who
++    // casts it were halfway there: it jumped back and forth at the game's frame rate.
++    TexMatrixWindowFrame texFrame{};
++    for (size_t drawIndex = 0; drawIndex < s_currentFrameTransforms.size(); ++drawIndex) {
++      const auto& current = s_currentFrameTransforms[drawIndex].transform;
++      if (current.spatialTexMask == 0 || preparedTransformState[drawIndex] == 0) {
++        continue;
++      }
++      ++texFrame.draws;
++      const size_t previousIndex = currentToPrevious[drawIndex];
++      if (previousIndex >= s_previousFrameTransforms.size()) {
++        continue;
++      }
++      const auto& previous = s_previousFrameTransforms[previousIndex].transform;
++      auto& prepared = preparedTransforms[drawIndex];
++      const bool transformValid =
++          current.indexedMatrices
++              ? prepared.indexedValid
++              : prepared.nonIndexedPairOffset != kNoPreparedPair && preparedPairs[prepared.nonIndexedPairOffset].valid;
++      const uint32_t common = previous.spatialTexMatrices ? current.spatialTexMask & previous.spatialTexMask : 0;
++      uint32_t blend = 0;
++      bool moved = false;
++      for (size_t slot = 0; slot < MaxPnMtx + MaxTexMtx; ++slot) {
++        if ((common & (1u << slot)) == 0) {
++          continue;
++        }
++        const auto& before = (*previous.spatialTexMatrices)[slot];
++        const auto& after = (*current.spatialTexMatrices)[slot];
++        if (std::memcmp(&before, &after, sizeof(after)) == 0) {
++          continue;
++        }
++        moved = true;
++        const float shift = std::max({std::abs(after.m0.w() - before.m0.w()), std::abs(after.m1.w() - before.m1.w()),
++                                      std::abs(after.m2.w() - before.m2.w())});
++        if (texFrame.sampleSlot < 0) {
++          texFrame.sampleSlot = static_cast<int>(slot);
++          texFrame.sampleShift = shift;
++        }
++        texFrame.maxShift = std::max(texFrame.maxShift, shift);
++        // A projected shadow covers a small part of the world, so its matrix can shift by more than a
++        // whole texture in one frame while the one who casts it runs: that is motion, not a cut. A cut
++        // of the scene stops the draw's own transform pair, which this requires below.
++        if (std::isfinite(shift) && blendable_texture_matrix(before) && blendable_texture_matrix(after)) {
++          blend |= 1u << slot;
++        }
++      }
++      texFrame.moved += moved ? 1u : 0u;
++      if (blend != 0 && transformValid) {
++        prepared.blendedTexMask = blend;
++        prepared.texPartnerEntry = previousIndex;
++        ++texFrame.blended;
++      }
++    }
++    log_texture_matrix_window(texFrame);
++
+     s_diagFrozen.store(frozenPairs, std::memory_order_relaxed);
+     s_diagFrozenMoved.store(frozenMoved, std::memory_order_relaxed);
+     s_diagFrozenTurned.store(frozenTurned, std::memory_order_relaxed);
+     s_diagArc.store(arcPairs, std::memory_order_relaxed);
++    log_camera_borrow_window(unmatchedSingle, borrowedSingle);
+ 
+     const auto interpolatePendingUniform = [&](const auto& task) {
+       if (task.currentTransformIndex >= s_currentFrameTransforms.size()) {
+@@ -1516,8 +1753,9 @@ void finalize_frame_interpolation() noexcept {
+       const auto& previous = s_previousFrameTransforms[previousTransformIndex].transform;
+       const float weight =
+           static_cast<float>(task.numerator) / static_cast<float>(task.denominator);
+-      const auto interpolatedProjection =
+-          interpolate_projection(previous.projection, current.projection, weight);
++      const auto interpolatedProjection = interpolate_projection(
++          prepared.ownPreviousProjection ? prepared.previousProjection : previous.projection, current.projection,
++          weight);
+       std::memcpy(task.uniformData + task.projectionOffset, &interpolatedProjection,
+                   sizeof(interpolatedProjection));
+ 
+@@ -1547,6 +1785,24 @@ void finalize_frame_interpolation() noexcept {
+       } else {
+         interpolateMatrixSlot(task.currentMatrix, prepared.nonIndexedPairOffset);
+       }
++      if (prepared.blendedTexMask != 0 && prepared.texPartnerEntry < s_previousFrameTransforms.size()) {
++        const auto& partner = s_previousFrameTransforms[prepared.texPartnerEntry].transform;
++        for (size_t slot = 0; slot < MaxPnMtx + MaxTexMtx; ++slot) {
++          if ((prepared.blendedTexMask & (1u << slot)) == 0) {
++            continue;
++          }
++          const auto& before = (*partner.spatialTexMatrices)[slot];
++          const auto& after = (*current.spatialTexMatrices)[slot];
++          Mat3x4<float> blended = after;
++          for (size_t column = 0; column < 4; ++column) {
++            blended.m0[column] = before.m0[column] + (after.m0[column] - before.m0[column]) * weight;
++            blended.m1[column] = before.m1[column] + (after.m1[column] - before.m1[column]) * weight;
++            blended.m2[column] = before.m2[column] + (after.m2[column] - before.m2[column]) * weight;
++          }
++          std::memcpy(task.uniformData + task.positionOffset + slot * sizeof(Mat3x4<float>), &blended,
++                      sizeof(blended));
++        }
++      }
+     };
+     // A handful of tasks costs more to schedule than to run. The pool stands in for
+     // std::execution::par, which libc++ does not provide at all.
+@@ -1682,6 +1938,20 @@ std::array<gfx::Range, MaxInterpolatedFrames> record_interpolation_draw(
+     snapshot.position = g_gxState.pnMtx[currentMatrix].pos;
+     snapshot.normal = g_gxState.pnMtx[currentMatrix].nrm;
+   }
++  // A texgen reading a position matrix the transform path already blends needs nothing more.
++  const uint32_t blendedPositionSlots =
++      uniformLayout.indexedMatrices ? usedPnMtxMask : (1u << std::min<size_t>(uniformLayout.currentMatrix, 31));
++  snapshot.spatialTexMask = uniformLayout.spatialTexMatrices & ~blendedPositionSlots;
++  if (snapshot.spatialTexMask != 0) {
++    snapshot.spatialTexMatrices = std::make_unique<std::array<Mat3x4<float>, MaxPnMtx + MaxTexMtx>>();
++    for (size_t slot = 0; slot < MaxPnMtx + MaxTexMtx; ++slot) {
++      if ((snapshot.spatialTexMask & (1u << slot)) != 0) {
++        std::memcpy(static_cast<void*>(&(*snapshot.spatialTexMatrices)[slot]),
++                    uniformLayout.sourceUniformData + uniformLayout.positionOffset + slot * sizeof(Mat3x4<float>),
++                    sizeof(Mat3x4<float>));
++      }
++    }
++  }
+ 
+   const size_t currentTransformIndex = s_currentFrameTransforms.size();
+   s_currentFrameTransforms.emplace_back(FrameTransformEntry{
+@@ -1702,11 +1972,12 @@ std::array<gfx::Range, MaxInterpolatedFrames> record_interpolation_draw(
+   if (hasPreviousPartner) {
+     ++s_perspectiveMatchable;
+   }
+-  // A skinned draw with no identity partner can still borrow sibling transforms at
+-  // seal time, so stage copies whenever the previous frame held any palette.
++  // A draw with no identity partner can still borrow at seal time: a skinned one its siblings'
++  // palette, a one-matrix one the camera of a matched draw that uses the same matrix (see
++  // camera_source_key). Stage copies whenever the previous frame held a draw of the same kind.
+   const bool stageInterpolation =
+       hasPreviousPartner ||
+-      (uniformLayout.indexedMatrices && s_previousFrameHasIndexedMatrices);
++      (uniformLayout.indexedMatrices ? s_previousFrameHasIndexedMatrices : s_previousFrameHasSingleMatrices);
+   // A frame already split by a submitted prefix duplicates its slots instead of
+   // replaying, so staging copies for the resumed suffix would only waste space.
+   // Interpolated copies multiply uniform usage; past the staging budget the draw just presents uninterpolated.
+diff --git a/lib/gx/frame_interpolation.hpp b/lib/gx/frame_interpolation.hpp
+index b51a8f3..efd2511 100644
+--- a/lib/gx/frame_interpolation.hpp
++++ b/lib/gx/frame_interpolation.hpp
+@@ -36,6 +36,10 @@ struct InterpolatedUniformLayout {
+   // Slot the live matrix occupies; a compacted position region holds it at 0.
+   size_t currentMatrix = 0;
+   bool indexedMatrices = false;
++  // Slots of the position/texture matrix block (bit i: postex_mtx[i], 0..19) that a texgen reads to
++  // project the vertex position or normal: a shadow or a light laid over the ground. They move with
++  // the scene, so the inserted frames blend them too. UV-space animations are left out.
++  uint32_t spatialTexMatrices = 0;
+ };
+ 
+ namespace detail {

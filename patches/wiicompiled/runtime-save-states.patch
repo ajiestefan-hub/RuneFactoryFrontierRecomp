@@ -1,0 +1,3906 @@
+diff --git a/runtime/include/bluetooth/bt_controller.h b/runtime/include/bluetooth/bt_controller.h
+index 5dd5995..c64edbe 100644
+--- a/runtime/include/bluetooth/bt_controller.h
++++ b/runtime/include/bluetooth/bt_controller.h
+@@ -6,6 +6,8 @@
+ // physical remote on the PC (see RemoteHost), whose HID reports are passed
+ // through unchanged. Pure host code: no guest memory, so it is unit-testable.
+ 
++#include "save_state_stream.h"
++
+ #include <array>
+ #include <cstddef>
+ #include <cstdint>
+@@ -47,6 +49,10 @@ public:
+     virtual void OnGuestInquiry(bool active) = 0;
+     // "Nintendo RVL-CNT-01" or "Nintendo RVL-CNT-01-TR".
+     virtual const char* DeviceName(size_t slot) const = 0;
++    // Save states (save_states.cpp): what the host keeps of the remotes it emulates. `shift` moves
++    // the saved run's steady-clock microseconds to this run's. Real remotes keep nothing.
++    virtual void SaveState(StateWriter& out) const { (void)out; }
++    virtual void LoadState(StateReader& in, uint64_t shift) { (void)in; (void)shift; }
+ };
+ 
+ class RemoteLink;
+@@ -89,6 +95,10 @@ public:
+     void QueueEvent(std::vector<uint8_t> event);
+     void QueueAcl(uint16_t handle, const std::vector<uint8_t>& l2capFrame);
+     RemoteHost& Host() { return m_host; }
++
++    // Save states: the whole controller, its links and the host's emulated remotes (RemoteHost).
++    void SaveState(StateWriter& out) const;
++    void LoadState(StateReader& in, uint64_t shift);
+     uint32_t PageTimeoutUs() const { return static_cast<uint32_t>(m_pageTimeoutSlots) * 625u; }
+ 
+ private:
+diff --git a/runtime/include/bluetooth/bt_remote_link.h b/runtime/include/bluetooth/bt_remote_link.h
+index 4beea04..9a0d919 100644
+--- a/runtime/include/bluetooth/bt_remote_link.h
++++ b/runtime/include/bluetooth/bt_remote_link.h
+@@ -47,6 +47,10 @@ public:
+     Baseband BasebandState() const { return m_baseband; }
+     LinkState State() const { return m_state; }
+ 
++    // Save states (Controller::SaveState).
++    void SaveState(StateWriter& out) const;
++    void LoadState(StateReader& in, uint64_t shift);
++
+ private:
+     struct Channel {
+         uint16_t psm = 0;
+diff --git a/runtime/include/bluetooth/emulated_remote.h b/runtime/include/bluetooth/emulated_remote.h
+index 92e58ff..a5e7547 100644
+--- a/runtime/include/bluetooth/emulated_remote.h
++++ b/runtime/include/bluetooth/emulated_remote.h
+@@ -7,6 +7,8 @@
+ // Pure host code, like bt_controller.h: no guest memory and no SDL, so it is unit-testable.
+ // emulated_remote_host.cpp feeds it the GameCube pad mapping and the mouse.
+ 
++#include "save_state_stream.h"
++
+ #include <array>
+ #include <cstddef>
+ #include <cstdint>
+@@ -80,6 +82,10 @@ public:
+     uint8_t ReportingMode() const { return m_mode; }
+     bool IrCameraOn() const { return m_irCamera; }
+ 
++    // Save states (RemoteHost::SaveState).
++    void SaveState(StateWriter& out) const;
++    void LoadState(StateReader& in, uint64_t shift);
++
+ private:
+     void QueueAcknowledge(uint8_t reportId, uint8_t error);
+     void QueueStatus();
+diff --git a/runtime/include/fiber_manager.h b/runtime/include/fiber_manager.h
+index bf44203..1dc1bbb 100644
+--- a/runtime/include/fiber_manager.h
++++ b/runtime/include/fiber_manager.h
+@@ -18,6 +18,7 @@
+ #include <windows.h>
+ #endif
+ 
++#include "host_context.h"
+ #include "ppc_runtime.h"
+ 
+ // Forward declarations
+@@ -49,6 +50,16 @@ struct GuestFiber {
+     bool terminated = false;            // Thread has exited
+ };
+ 
++// Save states (save_states.cpp): the fiber table, taken and put back while every guest thread is
++// parked. The host contexts themselves are save_states.cpp's.
++struct SaveStateImage {
++    std::unordered_map<uint32_t, GuestFiber> fibers;
++    std::unordered_map<uint32_t, uint64_t> threadGenerations;
++    uint64_t nextThreadGeneration = 1;
++    uint32_t currentGuestThread = 0;
++    uint32_t viRetracePending = 0;
++};
++
+ class GuestFiberManager {
+ public:
+     // Initialize the fiber system - must be called from main thread
+@@ -99,6 +110,15 @@ public:
+     // May be captured before the default thread is registered as a fiber.
+     static uint64_t GetThreadGeneration(uint32_t guestThreadAddr);
+ 
++    // Save states: call only from a host context of its own, with every guest fiber parked.
++    static void CaptureForSaveState(SaveStateImage* image);
++    static void* SchedulerContextForSaveState();
++    // A host context like a new guest thread's, for a save state to fill.
++    static void* CreateContextForSaveState(uint32_t guestThreadAddr);
++    // Puts the table back (its contexts are the ones the state was put into) and destroys the
++    // contexts in `retire`, which nothing in the restored game knows.
++    static void RestoreForSaveState(const SaveStateImage& image, const std::vector<void*>& retire);
++
+ private:
+     // The fiber entry point wrapper
+ #if defined(_WIN32)
+diff --git a/runtime/include/guest_abi/flat_memory.h b/runtime/include/guest_abi/flat_memory.h
+index 504c695..f3cb913 100644
+--- a/runtime/include/guest_abi/flat_memory.h
++++ b/runtime/include/guest_abi/flat_memory.h
+@@ -56,4 +56,9 @@ extern bool g_requiresCheckedAccess;
+ inline bool RequiresCheckedAccess() noexcept { return g_requiresCheckedAccess; }
+ #endif
+ 
++// Save states: every section of guest storage (MEM1, MEM2 and the rest, each once whatever its
++// mirrors), with a key that stays the same for the process.
++using StorageVisitor = void (*)(void* user, uint64_t key, uint8_t* hostView, uint64_t size);
++void ForEachStorageSection(StorageVisitor visit, void* user);
++
+ } // namespace GuestFlat
+diff --git a/runtime/include/host_context.h b/runtime/include/host_context.h
+index a0ac7f5..6e23792 100644
+--- a/runtime/include/host_context.h
++++ b/runtime/include/host_context.h
+@@ -1,6 +1,8 @@
+ #pragma once
+ 
+ #include <cstddef>
++#include <cstdint>
++#include <vector>
+ 
+ // HostContext is the deliberately small boundary between the guest scheduler
+ // and the host's cooperative-context facility. Windows uses native Fibers;
+@@ -21,4 +23,39 @@ void Destroy(Handle context);
+ bool IsCurrent(Handle context);
+ void Switch(Handle target);
+ 
++// The context running now, or null where the backend cannot say.
++Handle Current();
++
++// Save states (save_states.cpp): the bytes of a parked context, its saved registers and the live
++// part of its stack, put back later into a parked context with the same kind of stack: the same
++// one, or in another run of the same build the one that plays its part there. Those bytes hold host
++// addresses; save_states.cpp moves them to the second context's before RestoreParked. Everything
++// here needs the context parked, and the checks fail, with `why` set, when it is not as expected.
++struct Bounds {
++    // The whole stack, [low, top): where an address on it is moved by its distance from the top.
++    std::uintptr_t low = 0;
++    std::uintptr_t top = 0;
++    // The memory the context's own record takes (Windows' fiber, libco's registers), [low, high).
++    std::uintptr_t objectLow = 0;
++    std::uintptr_t objectHigh = 0;
++};
++bool GetBounds(Handle context, Bounds* out, const char** why);
++
++struct ParkedImage {
++    // The saved registers, as the backend keeps them.
++    std::vector<unsigned char> header;
++    // The stack from the saved stack pointer (rounded down to 16 bytes) to `stackTop`.
++    std::uintptr_t stackLow = 0;
++    std::uintptr_t stackTop = 0;
++    std::vector<unsigned char> stack;
++};
++// `top` is where the copy of the stack ends: 0 for the stack's top, or a frame below it (the
++// scheduler's, whose frames above where the game was entered are the runtime's own).
++bool CaptureParked(Handle context, std::uintptr_t top, ParkedImage* out, const char** why);
++// Makes [low, the stack's top) of a parked context writable (on Windows a fiber commits its
++// stack as it grows).
++bool PrepareRestore(Handle context, std::uintptr_t low, const char** why);
++// Puts an image, already moved to this context's addresses, into it.
++void RestoreParked(Handle context, const ParkedImage& image);
++
+ } // namespace HostContext
+diff --git a/runtime/include/runtime_config.h b/runtime/include/runtime_config.h
+index 57c104b..b1ef0db 100644
+--- a/runtime/include/runtime_config.h
++++ b/runtime/include/runtime_config.h
+@@ -1252,6 +1252,17 @@ inline bool SetModEnabled(std::string_view name, bool value) {
+     return WriteSetting("mods", name, value ? "true" : "false");
+ }
+ 
++// A game mod's number or words in [mods] (a key's scancode, a button's name), written as such.
++inline bool SetModNumber(std::string_view name, long long value) {
++    Mutable().modNumbers[std::string(name)] = static_cast<double>(value);
++    return WriteSetting("mods", name, std::to_string(value));
++}
++
++inline bool SetModText(std::string_view name, std::string value) {
++    Mutable().modTexts[std::string(name)] = value;
++    return WriteSetting("mods", name, FormatString(value));
++}
++
+ inline int32_t FastForwardScancode(int32_t fallback) {
+     return Get().fastForwardScancode.value_or(fallback);
+ }
+diff --git a/runtime/include/save_state_hooks.h b/runtime/include/save_state_hooks.h
+new file mode 100644
+index 0000000..40d3328
+--- /dev/null
++++ b/runtime/include/save_state_hooks.h
+@@ -0,0 +1,54 @@
++#pragma once
++
++// What each part of the runtime keeps outside guest memory, for save states (save_states.cpp).
++// A Write puts that part's state into the state's bytes and the matching Read puts it back; both
++// run on the guest host thread while every guest thread is parked, the GX worker has drained and
++// the audio mix has finished. A Read gets exactly the bytes its Write wrote, from the same build.
++// Each part lives next to the state it copies.
++
++#include "save_state_stream.h"
++
++#include <cstdint>
++
++// The time base, and the shadow of the special purpose registers (ppc_helpers.cpp). Restoring the
++// time base moves it to the saved value from then on, so the guest's alarms keep their place.
++uint64_t SaveStateTimeBase();
++void SaveStateResumeTimeBase(uint64_t timeBase);
++void SaveStateWriteCpuShadow(StateWriter& out);
++void SaveStateReadCpuShadow(StateReader& in);
++
++// The OS: sleeping threads' timers and the interrupt mirror (os_sleep.cpp, os_interrupt.cpp).
++void SaveStateWriteSleepTimers(StateWriter& out);
++void SaveStateReadSleepTimers(StateReader& in);
++void SaveStateWriteInterrupts(StateWriter& out);
++void SaveStateReadInterrupts(StateReader& in);
++
++// VI (vi.cpp).
++void SaveStateWriteVi(StateWriter& out);
++void SaveStateReadVi(StateReader& in);
++
++// Audio: the AI DMA (audio.cpp) and the AX DSP (ax_mix.cpp).
++void SaveStateWriteAi(StateWriter& out);
++void SaveStateReadAi(StateReader& in);
++void SaveStateWriteAx(StateWriter& out);
++void SaveStateReadAx(StateReader& in);
++
++// GX: the runtime's own state (gx_fifo.cpp) and Aurora's (its save_state functions). Neither
++// may be saved while a display list is being recorded.
++bool SaveStateGxIdle();
++void SaveStateWriteGx(StateWriter& out);
++void SaveStateReadGx(StateReader& in);
++
++// The emulated Bluetooth module, its remotes and the reads the game has waiting on it
++// (bt_usb_device.cpp).
++void SaveStateWriteBluetooth(StateWriter& out);
++void SaveStateReadBluetooth(StateReader& in);
++
++// NAND: no file open and no callback waiting (nand_callbacks.cpp).
++bool SaveStateNandIdle();
++
++// The runtime's tables that live in the heap and that a parked host stack may point into
++// (abi_bridge.cpp: the translated function registry and the indirect call tables). Built the same
++// way by every run of a build, so a pointer into one is moved to the same place in the next run.
++using SaveStateHeapBlockVisitor = void (*)(void* user, uint32_t key, const void* data, std::size_t size);
++void SaveStateForEachHeapBlock(SaveStateHeapBlockVisitor visit, void* user);
+diff --git a/runtime/include/save_state_stream.h b/runtime/include/save_state_stream.h
+new file mode 100644
+index 0000000..d44d43e
+--- /dev/null
++++ b/runtime/include/save_state_stream.h
+@@ -0,0 +1,134 @@
++#pragma once
++
++// The bytes of a save state (save_states.cpp): what each part of the runtime writes of its state,
++// in order, and reads back the same way. A state is only ever read by the build that wrote it (its
++// header says which), so the layout of each part is simply its fields one after the other.
++
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <string>
++#include <type_traits>
++#include <vector>
++
++class StateWriter {
++public:
++    explicit StateWriter(std::vector<uint8_t>& out) : out_(out) {}
++
++    void Bytes(const void* data, std::size_t size) {
++        const auto* bytes = static_cast<const uint8_t*>(data);
++        out_.insert(out_.end(), bytes, bytes + size);
++    }
++
++    template <typename T>
++    void Pod(const T& value) {
++        static_assert(std::is_trivially_copyable_v<T>, "only plain data is written as its bytes");
++        Bytes(&value, sizeof(T));
++    }
++
++    void U32(uint32_t value) { Pod(value); }
++    void U64(uint64_t value) { Pod(value); }
++
++    void String(const std::string& value) {
++        U32(static_cast<uint32_t>(value.size()));
++        Bytes(value.data(), value.size());
++    }
++
++    void Blob(const std::vector<uint8_t>& value) {
++        U64(value.size());
++        Bytes(value.data(), value.size());
++    }
++
++    std::size_t Size() const { return out_.size(); }
++
++private:
++    std::vector<uint8_t>& out_;
++};
++
++class StateReader {
++public:
++    StateReader(const uint8_t* data, std::size_t size) : at_(data), end_(data + size) {}
++
++    // Once a read runs past the end every later one fails too and reads zeros.
++    bool Ok() const { return ok_; }
++    bool AtEnd() const { return at_ == end_; }
++
++    bool Bytes(void* data, std::size_t size) {
++        if (!ok_ || static_cast<std::size_t>(end_ - at_) < size) {
++            ok_ = false;
++            std::memset(data, 0, size);
++            return false;
++        }
++        std::memcpy(data, at_, size);
++        at_ += size;
++        return true;
++    }
++
++    // A view of the next bytes, without copying them; null when there are not that many.
++    const uint8_t* Take(std::size_t size) {
++        if (!ok_ || static_cast<std::size_t>(end_ - at_) < size) {
++            ok_ = false;
++            return nullptr;
++        }
++        const uint8_t* view = at_;
++        at_ += size;
++        return view;
++    }
++
++    template <typename T>
++    bool Pod(T& value) {
++        static_assert(std::is_trivially_copyable_v<T>, "only plain data is read as its bytes");
++        return Bytes(&value, sizeof(T));
++    }
++
++    uint32_t U32() {
++        uint32_t value = 0;
++        Pod(value);
++        return value;
++    }
++
++    uint64_t U64() {
++        uint64_t value = 0;
++        Pod(value);
++        return value;
++    }
++
++    std::string String() {
++        const uint32_t size = U32();
++        const uint8_t* bytes = Take(size);
++        return bytes ? std::string(reinterpret_cast<const char*>(bytes), size) : std::string();
++    }
++
++    std::vector<uint8_t> Blob() {
++        const uint64_t size = U64();
++        const uint8_t* bytes = Take(static_cast<std::size_t>(size));
++        return bytes ? std::vector<uint8_t>(bytes, bytes + size) : std::vector<uint8_t>();
++    }
++
++private:
++    const uint8_t* at_;
++    const uint8_t* end_;
++    bool ok_ = true;
++};
++
++// A steady-clock time (0 for none) of the run that saved, moved to this run's clock.
++inline uint64_t ShiftSteadyTime(uint64_t time, uint64_t shift) {
++    return time == 0 ? 0 : time + shift;
++}
++
++// Queues of packets, as their count and each packet.
++template <typename Queue>
++void WritePackets(StateWriter& out, const Queue& packets) {
++    out.U32(static_cast<uint32_t>(packets.size()));
++    for (const auto& packet : packets) {
++        out.Blob(packet);
++    }
++}
++
++template <typename Queue>
++void ReadPackets(StateReader& in, Queue& packets) {
++    packets.clear();
++    for (uint32_t count = in.U32(), i = 0; i < count && in.Ok(); ++i) {
++        packets.push_back(in.Blob());
++    }
++}
+diff --git a/runtime/include/save_states.h b/runtime/include/save_states.h
+new file mode 100644
+index 0000000..e400ad1
+--- /dev/null
++++ b/runtime/include/save_states.h
+@@ -0,0 +1,89 @@
++#pragma once
++
++#include <cstdint>
++#include <ctime>
++#include <string>
++
++struct CpuContext;
++
++// Save states: the whole running game, put back later, in this session or after the game was
++// closed and opened again.
++//
++// A save or a load is asked for from anywhere (the F10 menu, F5 and F7) and happens on the guest
++// host thread the next time the guest scheduler is idle (os_scheduler.cpp), where no guest code is
++// running and every guest thread is parked. From there it switches to a host context of its own, so
++// that every guest thread's host context is parked as well, and copies or puts back:
++//   - guest memory (MEM1, MEM2 and the rest);
++//   - every guest thread: its registers and the live part of its host stack (host_context.cpp),
++//     down from where the runtime entered the game (NoteGameEntryFrame) on the thread that entered
++//     it. Those bytes hold host addresses: into the program and its libraries, the stacks, the
++//     thread's thread-locals and the runtime's function tables. The state keeps where each of those
++//     was, and a load in another run moves every address to where the same thing is now;
++//   - what each part of the runtime keeps outside guest memory (save_state_hooks.h): the time
++//     base, sleep timers, interrupts, VI, the AI DMA, the AX DSP and the GX state.
++// Each slot is kept in memory and written, compressed with zstd, to SaveStates/state<N>.bin in the
++// user data folder by a thread of its own, through a temporary file renamed over the old one. A
++// state only loads in the build that wrote it, on the same disc and with the same system libraries;
++// any other is refused with a message, changing nothing. Loading marks the achievements Casual,
++// like a cheat.
++namespace SaveStates {
++
++constexpr int kSlotCount = 3;
++
++// True where they can work at all (every platform).
++bool Supported();
++
++// Asks for a save to or a load from a slot (0 to kSlotCount - 1); the newest ask wins.
++void RequestSave(int slot);
++void RequestLoad(int slot);
++// Forgets a slot and deletes its file, at once.
++void DeleteSlot(int slot);
++
++// Where the runtime entered the game on the guest host thread (main.cpp), or null once it left.
++void NoteGameEntryFrame(const void* frame);
++
++// The slot F5 and F7 use.
++int CurrentSlot();
++void SetCurrentSlot(int slot);
++
++// The slot after the current one (the last goes back to the first).
++void NextSlot();
++
++// The keys and the controller buttons, kept in Config.toml [mods] next to the mods' own controls
++// (the launcher's Controls tab writes the same lines): save_state_<action>_key, an SDL scancode
++// (-1 for none), and save_state_<action>_button, a controller button by where it is
++// (controller_button_names.h), so it is the same button on an Xbox, PlayStation or Nintendo
++// controller. On the controller they are a combination: the hold button kept down and another one
++// pressed, and only with save_state_buttons = true (off at first).
++enum class Action : int { Save = 0, Load = 1, Slot = 2, Hold = 3, Count = 4 };
++struct Controls {
++    bool padOn = false;
++    int32_t keys[static_cast<int>(Action::Count)] = {};
++    uint32_t buttons[static_cast<int>(Action::Count)] = {};
++};
++Controls GetControls();
++void SetPadOn(bool on);
++void SetKey(Action action, int32_t scancode);
++void SetButton(Action action, uint32_t nativeButton);
++const char* ActionName(Action action);
++
++// Once a frame on the main thread: reads the controller for the combinations.
++void PollController();
++// True while a combination is being made (from the hold button going down until every button of
++// it is let go): the game gets no controller input then, so neither button does what it does in the
++// game.
++bool ControllerComboHeld();
++
++// When the slot was saved, or 0 when it is empty (its file is read the first time this is asked).
++std::time_t SavedAt(int slot);
++// Why a slot's file will not load here (another build, another disc), or empty.
++std::string SlotNote(int slot);
++
++// What happened to the last ask, for the F10 menu, and when (steady seconds, 0 for never).
++std::string LastMessage();
++double LastMessageTime();
++
++// Called by the guest scheduler's idle loop.
++void AtIdle(CpuContext* cpu);
++
++} // namespace SaveStates
+diff --git a/runtime/src/abi_bridge.cpp b/runtime/src/abi_bridge.cpp
+index f88fe9e..3fe2b67 100644
+--- a/runtime/src/abi_bridge.cpp
++++ b/runtime/src/abi_bridge.cpp
+@@ -1,4 +1,5 @@
+ #include "abi_bridge.h"
++#include "save_state_hooks.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -664,3 +665,13 @@ void InitializePersistentCpuContext() {
+     ShowRuntimeFatalPopup("Unsupported guest instruction", message);
+     std::abort();
+ }
++
++// Save states (save_state_hooks.h): the registry and the runtime's indirect call records, which
++// stay where they are once the game runs, and which a parked host stack points into (the entry a
++// thread was started from, the target of an indirect call in progress).
++void SaveStateForEachHeapBlock(SaveStateHeapBlockVisitor visit, void* user) {
++    const auto& registry = Registry();
++    visit(user, 1, registry.data(), registry.size() * sizeof(TranslatedFunctionInfo));
++    const auto& dynamic = DynamicRawDispatchEntries();
++    visit(user, 2, dynamic.data(), dynamic.size() * sizeof(RawDispatchRecord));
++}
+diff --git a/runtime/src/fiber_manager.cpp b/runtime/src/fiber_manager.cpp
+index 9018296..d57c909 100644
+--- a/runtime/src/fiber_manager.cpp
++++ b/runtime/src/fiber_manager.cpp
+@@ -569,6 +569,40 @@ uint64_t GuestFiberManager::GetThreadGeneration(uint32_t guestThreadAddr) {
+     return it->second;
+ }
+ 
++
++void GuestFiberManager::CaptureForSaveState(SaveStateImage* image) {
++    std::lock_guard<std::mutex> lock(s_mutex);
++    image->fibers = s_fibers;
++    image->threadGenerations = s_threadGenerations;
++    image->nextThreadGeneration = s_nextThreadGeneration;
++    image->currentGuestThread = s_currentGuestThread;
++    image->viRetracePending = g_viRetracePendingCount.load(std::memory_order_acquire);
++}
++
++void* GuestFiberManager::SchedulerContextForSaveState() {
++    return s_schedulerFiber;
++}
++
++void* GuestFiberManager::CreateContextForSaveState(uint32_t guestThreadAddr) {
++    // The same as CreateGuestFiber's; FiberProc never runs, since the state replaces where it starts.
++    constexpr size_t kHostStackSize = 1024 * 1024;
++    return HostContext::Create(kHostStackSize, FiberProc, reinterpret_cast<void*>(static_cast<uintptr_t>(guestThreadAddr)));
++}
++
++void GuestFiberManager::RestoreForSaveState(const SaveStateImage& image, const std::vector<void*>& retire) {
++    std::lock_guard<std::mutex> lock(s_mutex);
++    s_fibers = image.fibers;
++    s_threadGenerations = image.threadGenerations;
++    s_nextThreadGeneration = std::max(s_nextThreadGeneration, image.nextThreadGeneration);
++    s_currentGuestThread = image.currentGuestThread;
++    g_viRetracePendingCount.store(image.viRetracePending, std::memory_order_release);
++    for (void* context : retire) {
++        if (context && context != s_schedulerFiber && !HostContext::IsCurrent(context)) {
++            HostContext::Destroy(context);
++        }
++    }
++}
++
+ bool GuestFiberManager::RegisterMainThreadAsFiber(uint32_t guestThreadAddr, CpuContext* cpu) {
+     if (!s_initialized) {
+         RT_LOG(RT_TAG_OS) << "RegisterMainThreadAsFiber called before initialization!" << std::endl;
+diff --git a/runtime/src/guest_flat_memory.cpp b/runtime/src/guest_flat_memory.cpp
+index 119b35d..98f058a 100644
+--- a/runtime/src/guest_flat_memory.cpp
++++ b/runtime/src/guest_flat_memory.cpp
+@@ -503,6 +503,15 @@ void ReportUnmappedCommit(uint32_t guestAddress, uint64_t blockBase, bool isWrit
+ 
+ } // namespace
+ 
++void ForEachStorageSection(StorageVisitor visit, void* user) {
++    std::lock_guard<std::mutex> lock(StateMutex());
++    for (auto& [key, section] : Sections()) {
++        if (section.hostView != nullptr && section.size != 0) {
++            visit(user, (static_cast<uint64_t>(key.backing) << 32) | key.ownedBase, section.hostView, section.size);
++        }
++    }
++}
++
+ bool IsActive() {
+     return g_initialized;
+ }
+diff --git a/runtime/src/hle/audio/audio.cpp b/runtime/src/hle/audio/audio.cpp
+index fc8d08b..d81e3f1 100644
+--- a/runtime/src/hle/audio/audio.cpp
++++ b/runtime/src/hle/audio/audio.cpp
+@@ -6,6 +6,7 @@
+ #include "ax_dsp.h"
+ #include "music_attenuation.h"
+ #include "runtime_log.h"
++#include "save_state_hooks.h"
+ 
+ #include <algorithm>
+ #include <cstdint>
+@@ -553,3 +554,38 @@ void Audio_HLE_PollDeferred()
+     }
+     OS_HLE_EndDeferredGuestCallbacks();
+ }
++
++namespace {
++struct AiSaveState {
++    uint32_t startAddr = 0;
++    uint32_t registerStartAddr = 0;
++    uint32_t length = 0;
++    uint32_t callback = 0;
++    bool enabled = false;
++    uint32_t sampleRate = 0;
++    uint32_t bytesLeft = 0;
++    bool tickActive = false;
++};
++} // namespace
++
++void SaveStateWriteAi(StateWriter& out) {
++    std::lock_guard<std::mutex> lock(g_ai.mutex);
++    out.Pod(AiSaveState{g_ai.startAddr, g_ai.registerStartAddr, g_ai.length, g_ai.callback,
++                        g_ai.enabled,   g_ai.sampleRate,        g_ai.bytesLeft, g_ai.tickActive});
++}
++
++void SaveStateReadAi(StateReader& in) {
++    AiSaveState saved;
++    in.Pod(saved);
++    std::lock_guard<std::mutex> lock(g_ai.mutex);
++    g_ai.startAddr = saved.startAddr;
++    g_ai.registerStartAddr = saved.registerStartAddr;
++    g_ai.length = saved.length;
++    g_ai.callback = saved.callback;
++    g_ai.enabled = saved.enabled;
++    g_ai.sampleRate = saved.sampleRate;
++    g_ai.bytesLeft = saved.bytesLeft;
++    g_ai.tickActive = saved.tickActive;
++    // What the backend was owed belongs to the time before the load.
++    g_ai.accumulatorSeconds = 0.0;
++}
+diff --git a/runtime/src/hle/audio/ax_mix.cpp b/runtime/src/hle/audio/ax_mix.cpp
+index d1d9e55..776894b 100644
+--- a/runtime/src/hle/audio/ax_mix.cpp
++++ b/runtime/src/hle/audio/ax_mix.cpp
+@@ -11,6 +11,7 @@
+ #include "ppc_runtime.h"
+ #include "runtime_config.h"
+ #include "runtime_log.h"
++#include "save_state_hooks.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -1449,6 +1450,63 @@ private:
+     uint32_t m_auxInCount = 0;
+     std::array<AuxBlock, 24> m_auxOut{};
+     std::array<AuxBlock, 24> m_auxIn{};
++
++public:
++    // Save states: what the DSP keeps between command lists, field after field. The mix worker is
++    // idle (JoinMixWorker) whenever these run.
++    void WriteForSaveState(StateWriter& out) const {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        out.Pod(m_mailState);
++        out.Pod(m_toDspBusy);
++        out.Pod(m_cmdListSize);
++        out.Pod(m_cmdList);
++        out.U32(static_cast<uint32_t>(m_cpuMails.size()));
++        for (const uint32_t mail : m_cpuMails) {
++            out.U32(mail);
++        }
++        out.Pod(m_lastCpuMail);
++        out.Pod(m_compressorPos);
++        out.Pod(m_deferredResumeCallbacks);
++        out.Pod(m_ucodeCrc);
++        out.Pod(m_pbLayout);
++        out.Pod(m_commandLayout);
++        out.Pod(m_bus);
++        out.Pod(m_wmBus);
++        out.Pod(m_lastMainVolume);
++        out.Pod(m_lastAuxVolumes);
++        out.Pod(m_deferredAux);
++        out.Pod(m_auxOutCount);
++        out.Pod(m_auxInCount);
++        out.Pod(m_auxOut);
++        out.Pod(m_auxIn);
++    }
++
++    void ReadForSaveState(StateReader& in) {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        in.Pod(m_mailState);
++        in.Pod(m_toDspBusy);
++        in.Pod(m_cmdListSize);
++        in.Pod(m_cmdList);
++        m_cpuMails.clear();
++        for (uint32_t count = in.U32(), i = 0; i < count && in.Ok(); ++i) {
++            m_cpuMails.push_back(in.U32());
++        }
++        in.Pod(m_lastCpuMail);
++        in.Pod(m_compressorPos);
++        in.Pod(m_deferredResumeCallbacks);
++        in.Pod(m_ucodeCrc);
++        in.Pod(m_pbLayout);
++        in.Pod(m_commandLayout);
++        in.Pod(m_bus);
++        in.Pod(m_wmBus);
++        in.Pod(m_lastMainVolume);
++        in.Pod(m_lastAuxVolumes);
++        in.Pod(m_deferredAux);
++        in.Pod(m_auxOutCount);
++        in.Pod(m_auxInCount);
++        in.Pod(m_auxOut);
++        in.Pod(m_auxIn);
++    }
+ };
+ 
+ AXWii& Instance() {
+@@ -1578,4 +1636,13 @@ void SetMixWorkerEnabled(bool enabled) {
+     Instance().SetMixWorkerEnabled(enabled);
+ }
+ 
++
+ } // namespace AxDspHle
++
++void SaveStateWriteAx(StateWriter& out) {
++    AxDspHle::Instance().WriteForSaveState(out);
++}
++
++void SaveStateReadAx(StateReader& in) {
++    AxDspHle::Instance().ReadForSaveState(in);
++}
+diff --git a/runtime/src/hle/bluetooth/bt_controller.cpp b/runtime/src/hle/bluetooth/bt_controller.cpp
+index 923aa00..42d9c16 100644
+--- a/runtime/src/hle/bluetooth/bt_controller.cpp
++++ b/runtime/src/hle/bluetooth/bt_controller.cpp
+@@ -949,3 +949,88 @@ void Controller::SendNumberOfCompletedPackets() {
+ }
+ 
+ } // namespace Bluetooth
++
++namespace Bluetooth {
++
++void Controller::SaveState(StateWriter& out) const {
++    out.Pod(m_open);
++    out.Pod(m_scanEnable);
++    out.Pod(m_pageTimeoutSlots);
++    out.Pod(m_inquiryMode);
++    out.Pod(m_classOfDevice);
++    out.Pod(m_localName);
++    out.Pod(m_inquiry);
++    out.Pod(m_hostInquiryNotified);
++    out.U32(static_cast<uint32_t>(m_storedKeys.size()));
++    for (const StoredKey& key : m_storedKeys) {
++        out.Pod(key);
++    }
++    for (const auto& link : m_links) {
++        out.Pod(static_cast<uint8_t>(link != nullptr));
++        if (link) {
++            link->SaveState(out);
++        }
++    }
++    out.Pod(m_completedPackets);
++    for (const Reassembly& reassembly : m_reassembly) {
++        out.Blob(reassembly.frame);
++        out.U64(reassembly.expected);
++    }
++    out.Pod(m_authPending);
++    out.U32(static_cast<uint32_t>(m_pending.size()));
++    for (const PendingEvent& pending : m_pending) {
++        out.U64(pending.dueUs);
++        out.Blob(pending.event);
++    }
++    WritePackets(out, m_events);
++    WritePackets(out, m_acl);
++    m_host.SaveState(out);
++}
++
++void Controller::LoadState(StateReader& in, uint64_t shift) {
++    in.Pod(m_open);
++    in.Pod(m_scanEnable);
++    in.Pod(m_pageTimeoutSlots);
++    in.Pod(m_inquiryMode);
++    in.Pod(m_classOfDevice);
++    in.Pod(m_localName);
++    in.Pod(m_inquiry);
++    m_inquiry.endUs = ShiftSteadyTime(m_inquiry.endUs, shift);
++    in.Pod(m_hostInquiryNotified);
++    m_storedKeys.clear();
++    for (uint32_t count = in.U32(), i = 0; i < count && in.Ok(); ++i) {
++        StoredKey key;
++        in.Pod(key);
++        m_storedKeys.push_back(key);
++    }
++    for (size_t slot = 0; slot < kRemoteSlots; ++slot) {
++        uint8_t present = 0;
++        in.Pod(present);
++        if (!present) {
++            m_links[slot].reset();
++            continue;
++        }
++        if (!m_links[slot]) {
++            m_links[slot] = std::make_unique<RemoteLink>(*this, slot);
++        }
++        m_links[slot]->LoadState(in, shift);
++    }
++    in.Pod(m_completedPackets);
++    for (Reassembly& reassembly : m_reassembly) {
++        reassembly.frame = in.Blob();
++        reassembly.expected = static_cast<size_t>(in.U64());
++    }
++    in.Pod(m_authPending);
++    m_pending.clear();
++    for (uint32_t count = in.U32(), i = 0; i < count && in.Ok(); ++i) {
++        PendingEvent pending;
++        pending.dueUs = ShiftSteadyTime(in.U64(), shift);
++        pending.event = in.Blob();
++        m_pending.push_back(std::move(pending));
++    }
++    ReadPackets(in, m_events);
++    ReadPackets(in, m_acl);
++    m_host.LoadState(in, shift);
++}
++
++} // namespace Bluetooth
+diff --git a/runtime/src/hle/bluetooth/bt_remote_link.cpp b/runtime/src/hle/bluetooth/bt_remote_link.cpp
+index f12938e..678f033 100644
+--- a/runtime/src/hle/bluetooth/bt_remote_link.cpp
++++ b/runtime/src/hle/bluetooth/bt_remote_link.cpp
+@@ -565,3 +565,67 @@ void RemoteLink::HandleHidControl(Channel& channel, const uint8_t* data, size_t
+ }
+ 
+ } // namespace Bluetooth
++
++namespace Bluetooth {
++
++void RemoteLink::SaveState(StateWriter& out) const {
++    out.Pod(m_baseband);
++    out.Pod(m_state);
++    out.Pod(m_connectWanted);
++    out.Pod(m_guestInitiated);
++    out.Pod(m_everReady);
++    out.Pod(m_ident);
++    out.U64(m_stateSinceUs);
++    out.U64(m_retryAtUs);
++    out.U64(m_nowUs);
++    out.U32(static_cast<uint32_t>(m_channels.size()));
++    for (const Channel& channel : m_channels) {
++        out.Pod(channel.psm);
++        out.Pod(channel.localCid);
++        out.Pod(channel.remoteCid);
++        out.Pod(channel.remoteMtu);
++        out.Pod(channel.weInitiated);
++        out.Pod(channel.connected);
++        out.Pod(channel.configSent);
++        out.Pod(channel.localConfigured);
++        out.Pod(channel.remoteConfigured);
++        out.Pod(channel.connectIdent);
++        out.Pod(channel.configIdent);
++        out.U64(channel.requestUs);
++        out.Blob(channel.pendingOptions);
++    }
++    out.Blob(m_report);
++}
++
++void RemoteLink::LoadState(StateReader& in, uint64_t shift) {
++    in.Pod(m_baseband);
++    in.Pod(m_state);
++    in.Pod(m_connectWanted);
++    in.Pod(m_guestInitiated);
++    in.Pod(m_everReady);
++    in.Pod(m_ident);
++    m_stateSinceUs = ShiftSteadyTime(in.U64(), shift);
++    m_retryAtUs = ShiftSteadyTime(in.U64(), shift);
++    m_nowUs = ShiftSteadyTime(in.U64(), shift);
++    m_channels.clear();
++    for (uint32_t count = in.U32(), i = 0; i < count && in.Ok(); ++i) {
++        Channel channel;
++        in.Pod(channel.psm);
++        in.Pod(channel.localCid);
++        in.Pod(channel.remoteCid);
++        in.Pod(channel.remoteMtu);
++        in.Pod(channel.weInitiated);
++        in.Pod(channel.connected);
++        in.Pod(channel.configSent);
++        in.Pod(channel.localConfigured);
++        in.Pod(channel.remoteConfigured);
++        in.Pod(channel.connectIdent);
++        in.Pod(channel.configIdent);
++        channel.requestUs = ShiftSteadyTime(in.U64(), shift);
++        channel.pendingOptions = in.Blob();
++        m_channels.push_back(std::move(channel));
++    }
++    m_report = in.Blob();
++}
++
++} // namespace Bluetooth
+diff --git a/runtime/src/hle/bluetooth/bt_usb_device.cpp b/runtime/src/hle/bluetooth/bt_usb_device.cpp
+index 7b04834..0cd6c4b 100644
+--- a/runtime/src/hle/bluetooth/bt_usb_device.cpp
++++ b/runtime/src/hle/bluetooth/bt_usb_device.cpp
+@@ -5,6 +5,7 @@
+ #include "hle/runtime_parse_helpers.h"
+ #include "memory.h"
+ #include "runtime_log.h"
++#include "save_state_hooks.h"
+ #include "wiimote_host.h"
+ 
+ #include <algorithm>
+@@ -269,3 +270,36 @@ bool Bluetooth_HLE_ProcessCompletions(CpuContext* cpu) {
+         return false;
+     }
+ }
++
++void SaveStateWriteBluetooth(StateWriter& out) {
++    using namespace BluetoothUsb;
++    const Device& device = Dev();
++    out.U64(NowUs());
++    out.Pod(device.open);
++    out.Pod(device.eventRead);
++    out.Pod(device.aclRead);
++    out.Pod(device.aclTokens);
++    out.U64(device.lastRefillUs);
++    out.Pod(static_cast<uint8_t>(device.controller != nullptr));
++    if (device.controller) {
++        device.controller->SaveState(out);
++    }
++}
++
++void SaveStateReadBluetooth(StateReader& in) {
++    using namespace BluetoothUsb;
++    Device& device = Dev();
++    const uint64_t shift = NowUs() - in.U64();
++    in.Pod(device.open);
++    in.Pod(device.eventRead);
++    in.Pod(device.aclRead);
++    in.Pod(device.aclTokens);
++    device.lastRefillUs = ShiftSteadyTime(in.U64(), shift);
++    uint8_t controller = 0;
++    in.Pod(controller);
++    if (controller) {
++        ControllerFor(device).LoadState(in, shift);
++    } else {
++        device.controller.reset();
++    }
++}
+diff --git a/runtime/src/hle/bluetooth/emulated_remote.cpp b/runtime/src/hle/bluetooth/emulated_remote.cpp
+index 1d2a9f9..9cce91a 100644
+--- a/runtime/src/hle/bluetooth/emulated_remote.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote.cpp
+@@ -500,3 +500,41 @@ void EmulatedRemote::AppendExtension(std::vector<uint8_t>& out, size_t bytes) co
+ }
+ 
+ } // namespace Bluetooth
++
++namespace Bluetooth {
++
++void EmulatedRemote::SaveState(StateWriter& out) const {
++    out.Pod(m_input);
++    WritePackets(out, m_answers);
++    out.Blob(m_lastReport);
++    out.U64(m_lastReportUs);
++    out.Pod(m_reportPending);
++    out.Pod(m_leds);
++    out.Pod(m_mode);
++    out.Pod(m_continuous);
++    out.Pod(m_irClock);
++    out.Pod(m_irCamera);
++    out.Pod(m_speaker);
++    out.Pod(m_eeprom);
++    out.Pod(m_extension);
++    out.Pod(m_camera);
++}
++
++void EmulatedRemote::LoadState(StateReader& in, uint64_t shift) {
++    in.Pod(m_input);
++    ReadPackets(in, m_answers);
++    m_lastReport = in.Blob();
++    m_lastReportUs = ShiftSteadyTime(in.U64(), shift);
++    in.Pod(m_reportPending);
++    in.Pod(m_leds);
++    in.Pod(m_mode);
++    in.Pod(m_continuous);
++    in.Pod(m_irClock);
++    in.Pod(m_irCamera);
++    in.Pod(m_speaker);
++    in.Pod(m_eeprom);
++    in.Pod(m_extension);
++    in.Pod(m_camera);
++}
++
++} // namespace Bluetooth
+diff --git a/runtime/src/hle/bluetooth/emulated_remote_host.cpp b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+index 1e327e0..accb891 100644
+--- a/runtime/src/hle/bluetooth/emulated_remote_host.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+@@ -196,6 +196,22 @@ public:
+         return Emulates(slot) ? "Nintendo RVL-CNT-01" : m_real.DeviceName(slot);
+     }
+ 
++    void SaveState(StateWriter& out) const override {
++        m_remote.SaveState(out);
++        out.Pod(m_link);
++        out.Pod(m_woken);
++        out.Pod(m_releasedByGame);
++    }
++
++    void LoadState(StateReader& in, uint64_t shift) override {
++        m_remote.LoadState(in, shift);
++        in.Pod(m_link);
++        in.Pod(m_woken);
++        in.Pod(m_releasedByGame);
++        // The controls are read again at once.
++        m_sampledUs = 0;
++    }
++
+ private:
+     // The first slot is emulated for a foreign game while no real remote is attached there, and stays
+     // emulated while its connection is up, so a remote that arrives meanwhile waits for the next one.
+diff --git a/runtime/src/hle/game_mods/player_speed.cpp b/runtime/src/hle/game_mods/player_speed.cpp
+index ac0a4a1..2e05bdb 100644
+--- a/runtime/src/hle/game_mods/player_speed.cpp
++++ b/runtime/src/hle/game_mods/player_speed.cpp
+@@ -82,6 +82,7 @@
+ #include "memory.h"
+ #include "mods_menu.h"
+ #include "runtime_config.h"
++#include "save_states.h"
+ #include "runtime_log.h"
+ 
+ #include <SDL3/SDL_gamepad.h>
+@@ -211,6 +212,12 @@ bool WalkingFast() {
+     static bool s_fast = true;
+     static bool s_held = true;  // held when the game starts: not a press until it is let go
+     const bool held = WalkingToggleHeld();
++    // Its button inside a save-state combination (LB is the load's at first) is not a press either,
++    // until it is let go.
++    if (SaveStates::ControllerComboHeld()) {
++        s_held = s_held || held;
++        return s_fast;
++    }
+     if (held && !s_held) {
+         s_fast = !s_fast;
+         RT_LOG(RT_TAG_VI) << "[faster-walking] " << (s_fast ? "at the mod's speed" : "at the original speed")
+diff --git a/runtime/src/hle/gx/gx_fifo.cpp b/runtime/src/hle/gx/gx_fifo.cpp
+index 6ad2f76..948489b 100644
+--- a/runtime/src/hle/gx/gx_fifo.cpp
++++ b/runtime/src/hle/gx/gx_fifo.cpp
+@@ -4,6 +4,10 @@
+ #include "gx_cp_decode.h"
+ #include "gx_vtx_shadow.h"
+ #include "isa/big_endian.h"
++#include "gx_worker.h"
++#include "save_state_hooks.h"
++
++#include <memory>
+ 
+ // Opcode constants and the stream helpers this file shares with gx_dl.cpp /
+ // gx_vertex.cpp; see gx_stream_common.h.
+@@ -974,3 +978,90 @@ static void FifoWriteBurstImpl(const uint8_t* data, uint32_t sizeBytes) {
+         HleFifoWriteBurstChunked(data + applied, sizeBytes - applied);
+     }
+ }
++
++namespace aurora::gx::save_state {
++void capture(std::vector<uint8_t>& out) noexcept;
++bool restore(const uint8_t* data, size_t size) noexcept;
++}
++
++bool SaveStateGxIdle() {
++    return !g_dlRecordState.active && !g_hleGxState.inBegin;
++}
++
++// Save states. Besides the HLE's and aurora's GX state, the texture and TLUT objects the game set up:
++// the HLE builds each from what GXInitTexObj, GXInitTexObjLOD or GXInitTlutObj gave, and a run that
++// never saw those calls (the game closed and opened again since) has to have them from the state.
++void SaveStateWriteGx(StateWriter& out) {
++    out.Pod(g_hleGxState);
++    // Aurora's state and the objects belong to the GX worker.
++    std::vector<uint8_t> aurora;
++    std::vector<std::pair<uint32_t, TlutObjMeta>> tluts;
++    std::vector<std::pair<uint32_t, TexObjMeta>> textures;
++    GxWorker::Run([&aurora, &tluts, &textures] {
++        aurora::gx::save_state::capture(aurora);
++        textures = TexObjsForSaveState();
++        std::lock_guard<std::mutex> lock(g_tlutObjMutex);
++        tluts.assign(g_TlutObjMeta.begin(), g_TlutObjMeta.end());
++    });
++    GxWorker::Sync();
++    out.Blob(aurora);
++    out.U32(static_cast<uint32_t>(tluts.size()));
++    for (const auto& [address, meta] : tluts) {
++        out.U32(address);
++        out.Pod(meta);
++    }
++    out.U32(static_cast<uint32_t>(textures.size()));
++    for (const auto& [address, meta] : textures) {
++        out.U32(address);
++        out.Pod(meta);
++    }
++}
++
++void SaveStateReadGx(StateReader& in) {
++    const uint32_t generation = g_hleGxState.vtxStateGeneration;
++    HleGxState saved;
++    in.Pod(saved);
++    std::vector<uint8_t> aurora = in.Blob();
++    std::vector<std::pair<uint32_t, TlutObjMeta>> tluts;
++    for (uint32_t count = in.U32(), i = 0; i < count && in.Ok(); ++i) {
++        std::pair<uint32_t, TlutObjMeta> tlut;
++        tlut.first = in.U32();
++        in.Pod(tlut.second);
++        tluts.push_back(tlut);
++    }
++    std::vector<std::pair<uint32_t, TexObjMeta>> textures;
++    for (uint32_t count = in.U32(), i = 0; i < count && in.Ok(); ++i) {
++        std::pair<uint32_t, TexObjMeta> texture;
++        texture.first = in.U32();
++        in.Pod(texture.second);
++        textures.push_back(texture);
++    }
++    g_hleGxState = saved;
++    // A generation the mirrors have not seen yet, so they take the restored layout.
++    g_hleGxState.vtxStateGeneration = std::max(generation, saved.vtxStateGeneration);
++    g_hleGxState.InvalidateVtxLayoutHash();
++    GxWorker::Run([aurora = std::move(aurora), tluts = std::move(tluts), textures = std::move(textures)] {
++        aurora::gx::save_state::restore(aurora.data(), aurora.size());
++        {
++            // The texture objects of this run go, and the saved ones are built again at once.
++            std::lock_guard<std::mutex> lock(g_texObjMutex);
++            ForgetTexObjsForSaveState();
++            for (const auto& [address, meta] : textures) {
++                RestoreTexObjForSaveState(address, meta);
++            }
++        }
++        // Each TLUT object is built again from its saved description the next time it is loaded.
++        std::lock_guard<std::mutex> lock(g_tlutObjMutex);
++        g_TlutObjMeta.clear();
++        for (const auto& [address, meta] : tluts) {
++            TlutObjMeta& restored = GetTlutObjMeta(address);
++            restored = meta;
++            restored.dirty = true;
++        }
++    });
++    // Guest memory changed under every texture, TLUT and display list the caches know.
++    GxNotifyGuestRamDmaWrite(0x80000000u, 0x01800000u);
++    GxNotifyGuestRamDmaWrite(0x90000000u, 0x08000000u);
++    InvalidateTexObjLoads();
++    GxWorker::Sync();
++}
+diff --git a/runtime/src/hle/gx/gx_internal.h b/runtime/src/hle/gx/gx_internal.h
+index 50d4ec2..9e358a9 100644
+--- a/runtime/src/hle/gx/gx_internal.h
++++ b/runtime/src/hle/gx/gx_internal.h
+@@ -360,6 +360,11 @@ void RefreshTexObjDecodeShadow(TexObjSlot& slot) noexcept;
+ TexObjSlot* TryGetValidatedTexObjSlot(uint32_t addr);
+ void MarkTexObjLoadValidated(uint32_t addr);
+ void InvalidateTexObjLoads();
++// Save states: the texture objects the game set up (GXInitTexObj and the rest), forgetting all of
++// them (the caller holds g_texObjMutex), and building one again as the game set it up (likewise).
++std::vector<std::pair<uint32_t, TexObjMeta>> TexObjsForSaveState();
++void ForgetTexObjsForSaveState();
++void RestoreTexObjForSaveState(uint32_t addr, const TexObjMeta& saved);
+ 
+ // Guest GXTexObj bytes captured on the game thread; while a scope is active on a thread, texobj
+ // decoding for that address reads the captured bytes instead of live guest memory.
+diff --git a/runtime/src/hle/gx/gx_objects.cpp b/runtime/src/hle/gx/gx_objects.cpp
+index 7aa1d78..58a1d31 100644
+--- a/runtime/src/hle/gx/gx_objects.cpp
++++ b/runtime/src/hle/gx/gx_objects.cpp
+@@ -795,3 +795,27 @@ void MarkTlutObjsDirtyForRange(uint32_t addr, uint32_t size) {
+         meta.dirty = true;
+     }
+ }
++
++// Save states (gx_fifo.cpp): the texture objects the game set up, and forgetting them all before a
++// load brings back the saved ones (gx_texture.cpp builds each again).
++std::vector<std::pair<uint32_t, TexObjMeta>> TexObjsForSaveState() {
++    std::lock_guard<std::mutex> guard(g_texObjMutex);
++    std::vector<std::pair<uint32_t, TexObjMeta>> objects;
++    for (const auto& [address, slot] : g_TexObjMeta) {
++        if (slot.host && slot.host->constructed && slot.width != 0 && slot.height != 0) {
++            objects.emplace_back(address, static_cast<const TexObjMeta&>(slot));
++        }
++    }
++    return objects;
++}
++
++// The caller holds g_texObjMutex.
++void ForgetTexObjsForSaveState() {
++    g_TexObjMeta.clear();
++    g_texObjSlotMemoAddr = 0;
++    g_texObjSlotMemo = nullptr;
++    g_texObjIntervals.clear();
++    g_texObjIntervalsPending.clear();
++    g_texObjIntervalsRebuildAll = true;
++    g_boundTexMaps = {};
++}
+diff --git a/runtime/src/hle/gx/gx_texture.cpp b/runtime/src/hle/gx/gx_texture.cpp
+index 1fbc3a2..9ab4c2b 100644
+--- a/runtime/src/hle/gx/gx_texture.cpp
++++ b/runtime/src/hle/gx/gx_texture.cpp
+@@ -819,3 +819,31 @@ PPC_NATIVE_OVERRIDE_VOID(80171180, GX__SetTexCoordScaleManually_80171180, (uint3
+ 
+ extern "C" void GX__SetTexCoordBias_801711fc(uint32_t c, uint32_t se, uint32_t te) { GxWorker::Run([c, se, te] { GXSetTexCoordBias((GXTexCoordID)c, (GXBool)se, (GXBool)te); }); try{ uint32_t gd=Memory::Read32(kGXDataPtrAddr); if(gd){ uint32_t sa=gd+0x108u+c*4u, ta=gd+0x128u+c*4u; Memory::Write32(sa, (Memory::Read32(sa)&0xFFFEFFFFu)|((se&1u)<<16)); Memory::Write32(ta, (Memory::Read32(ta)&0xFFFEFFFFu)|((te&1u)<<16)); if(Memory::Read32(gd+0x5E4u)&(1u<<c)) Memory::Write16(gd+2, 0); } }catch(...){} }
+ PPC_NATIVE_OVERRIDE_VOID(801711fc, GX__SetTexCoordBias_801711fc, (uint32_t c, uint32_t se, uint32_t te), (c, se, te));
++
++// Save states (gx_fifo.cpp): a texture object the game set up before the state was saved, built again
++// from what its GXInitTexObj and GXInitTexObjLOD calls gave then, as if the game had just made them.
++// A run that never saw those calls would otherwise take the game's later GXInitTexObjLOD on it for
++// an object without an image, and draw the models without their textures.
++void RestoreTexObjForSaveState(uint32_t addr, const TexObjMeta& saved) {
++    TexObjMeta meta = saved;
++    meta.needsUpload = true;
++    GXTexObj* obj = CreateHostTexObj(addr);
++    void* data = GuestToHostPtr(meta.dataAddr);
++    if (data != nullptr && IsReasonableTextureDimensions(meta.width, meta.height) &&
++        IsAuroraLoadableTexFormat(meta.format)) {
++        const GXTexWrapMode wrapS = SanitizeWrapMode(meta.wrapS);
++        const GXTexWrapMode wrapT = SanitizeWrapMode(meta.wrapT);
++        if (IsPaletteTexFormat(meta.format)) {
++            GXInitTexObjCI(obj, data, meta.width, meta.height, static_cast<GXCITexFmt>(meta.format), wrapS, wrapT,
++                           meta.mipmap ? GX_TRUE : GX_FALSE, meta.tlut);
++        } else {
++            GXInitTexObj(obj, data, meta.width, meta.height, static_cast<GXTexFmt>(meta.format), wrapS, wrapT,
++                         meta.mipmap ? GX_TRUE : GX_FALSE);
++        }
++        ApplyHostTexObjLod(obj, meta, SanitizeMinFilter(meta.minFilter), SanitizeMagFilter(meta.magFilter),
++                           SanitizeLodBias(meta.lodBias), SanitizeAniso(meta.maxAniso));
++        GXInitTexObjUserData(obj, GuestToHostPtr(meta.userData));
++    }
++    MarkHostTexObjConstructed(addr);
++    GetTexObjMeta(addr) = meta;
++}
+diff --git a/runtime/src/hle/os/os_interrupt.cpp b/runtime/src/hle/os/os_interrupt.cpp
+index 9e056e2..08cc534 100644
+--- a/runtime/src/hle/os/os_interrupt.cpp
++++ b/runtime/src/hle/os/os_interrupt.cpp
+@@ -9,6 +9,7 @@
+ #include <mutex>
+ 
+ #include "abi_bridge.h"
++#include "save_state_hooks.h"
+ #include "memory.h"
+ #include "hle_stubs.h"
+ #include "ppc_runtime.h"
+@@ -509,3 +510,17 @@ extern "C" int32_t IPCCltInit_80193478(CpuContext* ctx)
+ }
+ 
+ PPC_NATIVE_OVERRIDE(80193478, IPCCltInit_80193478, int32_t, (CpuContext* ctx), (ctx));
++
++void SaveStateWriteInterrupts(StateWriter& out) {
++    out.Pod(OsHleInternal::g_interrupts_enabled.load());
++    out.Pod(OsHleInternal::g_interrupt_mask.load());
++}
++
++void SaveStateReadInterrupts(StateReader& in) {
++    bool enabled = true;
++    uint32_t mask = 0;
++    in.Pod(enabled);
++    in.Pod(mask);
++    OsHleInternal::g_interrupts_enabled.store(enabled);
++    OsHleInternal::g_interrupt_mask.store(mask);
++}
+diff --git a/runtime/src/hle/os/os_scheduler.cpp b/runtime/src/hle/os/os_scheduler.cpp
+index d513c89..1a635f9 100644
+--- a/runtime/src/hle/os/os_scheduler.cpp
++++ b/runtime/src/hle/os/os_scheduler.cpp
+@@ -11,6 +11,7 @@
+ #include "runtime_log.h"
+ #include "os_internal.h"
+ #include "guest_function_imports.h"
++#include "save_states.h"
+ 
+ namespace {
+ void LinkMutexToThread(uint32_t threadPtr, uint32_t mutexPtr)
+@@ -246,6 +247,8 @@ extern "C" void SelectThread_801a9c08(CpuContext* ctx)
+                 if (::Memory::Read32(kSchedulerPendingFlagAddr) != 0) {
+                     break;
+                 }
++                // Nothing runs now and every guest thread is parked: where save states are taken.
++                SaveStates::AtIdle(cpu);
+                 VI_HLE_WaitForNextRetracePoll();
+             }
+ 
+diff --git a/runtime/src/hle/os/os_sleep.cpp b/runtime/src/hle/os/os_sleep.cpp
+index 1a6cee1..bff352c 100644
+--- a/runtime/src/hle/os/os_sleep.cpp
++++ b/runtime/src/hle/os/os_sleep.cpp
+@@ -11,6 +11,7 @@
+ #include <vector>
+ 
+ #include "abi_bridge.h"
++#include "save_state_hooks.h"
+ #include "memory.h"
+ #include "hle_stubs.h"
+ #include "ppc_runtime.h"
+@@ -491,3 +492,41 @@ extern "C" void OSSleepThread_HLE_801aa9b8(CpuContext* ctx)
+     OS__RestoreInterrupts_801a65d4(irqState);
+ }
+ PPC_NATIVE_OVERRIDE_VOID(801AA9B8, OSSleepThread_HLE_801aa9b8, (CpuContext* ctx), (ctx));
++
++// Deadlines are kept as what was left of them, since the host clock moves on between save and load.
++void SaveStateWriteSleepTimers(StateWriter& out) {
++    const auto now = std::chrono::steady_clock::now();
++    {
++        std::lock_guard<std::mutex> lock(OsHleInternal::gSleepTimerMutex);
++        out.U32(static_cast<uint32_t>(OsHleInternal::gSleepTimers.size()));
++        for (const auto& entry : OsHleInternal::gSleepTimers) {
++            out.U32(entry.threadPtr);
++            out.Pod(static_cast<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(entry.deadline - now).count()));
++        }
++    }
++    std::lock_guard<std::mutex> lock(OsHleInternal::gOutstandingParkMutex);
++    out.U32(static_cast<uint32_t>(OsHleInternal::gOutstandingParks.size()));
++    for (const uint32_t thread : OsHleInternal::gOutstandingParks) {
++        out.U32(thread);
++    }
++}
++
++void SaveStateReadSleepTimers(StateReader& in) {
++    const auto now = std::chrono::steady_clock::now();
++    {
++        std::lock_guard<std::mutex> lock(OsHleInternal::gSleepTimerMutex);
++        OsHleInternal::gSleepTimers.clear();
++        for (uint32_t count = in.U32(), i = 0; i < count && in.Ok(); ++i) {
++            const uint32_t threadPtr = in.U32();
++            int64_t left = 0;
++            in.Pod(left);
++            OsHleInternal::gSleepTimers.push_back(
++                {threadPtr, now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(left))});
++        }
++    }
++    std::lock_guard<std::mutex> lock(OsHleInternal::gOutstandingParkMutex);
++    OsHleInternal::gOutstandingParks.clear();
++    for (uint32_t count = in.U32(), i = 0; i < count && in.Ok(); ++i) {
++        OsHleInternal::gOutstandingParks.insert(in.U32());
++    }
++}
+diff --git a/runtime/src/hle/storage/nand_callbacks.cpp b/runtime/src/hle/storage/nand_callbacks.cpp
+index f0b40c9..a388d04 100644
+--- a/runtime/src/hle/storage/nand_callbacks.cpp
++++ b/runtime/src/hle/storage/nand_callbacks.cpp
+@@ -1,5 +1,6 @@
+ #include "nand_internal.h"
+ #include "guest_callback_state.h"
++#include "save_state_hooks.h"
+ 
+ // Guest callback dispatch: host NAND work completes synchronously, so an "async" call just
+ // queues its guest completion callback here and an HLE pump dispatches it later.
+@@ -88,3 +89,13 @@ bool NandProcessPendingCallbacks(CpuContext* cpu, int maxToProcess) {
+     }
+     return processed != 0;
+ }
++
++bool SaveStateNandIdle() {
++    {
++        std::lock_guard<std::mutex> lock(g_pendingNandCallbackMutex);
++        if (!g_pendingNandCallbacks.empty()) {
++            return false;
++        }
++    }
++    return g_fileHandles.empty();
++}
+diff --git a/runtime/src/hle/vi.cpp b/runtime/src/hle/vi.cpp
+index 793c98a..a11c53d 100644
+--- a/runtime/src/hle/vi.cpp
++++ b/runtime/src/hle/vi.cpp
+@@ -13,6 +13,7 @@
+ #include "thread_load.h"
+ #include "runtime_config.h"
+ #include "recomp_achievements.h"
++#include "save_state_hooks.h"
+ 
+ #include <SDL3/SDL_gamepad.h>
+ #include <SDL3/SDL_keyboard.h>
+@@ -1357,3 +1358,15 @@ extern "C" void VIWaitForRetrace_HLE_801b99ec(CpuContext* ctx)
+     ViSetR3(cpu, 0);
+ }
+ PPC_NATIVE_OVERRIDE_VOID(801B99EC, VIWaitForRetrace_HLE_801b99ec, (CpuContext* ctx), (ctx));
++
++void SaveStateWriteVi(StateWriter& out) {
++    std::lock_guard<std::mutex> lock(g_viMutex);
++    out.Pod(g_vi);
++}
++
++void SaveStateReadVi(StateReader& in) {
++    std::lock_guard<std::mutex> lock(g_viMutex);
++    in.Pod(g_vi);
++    // The next retrace comes a full interval after the load, not after the save.
++    g_vi.lastRetrace = Clock::now();
++}
+diff --git a/runtime/src/host_context.cpp b/runtime/src/host_context.cpp
+index 502f72c..0bc4e2d 100644
+--- a/runtime/src/host_context.cpp
++++ b/runtime/src/host_context.cpp
+@@ -1,5 +1,8 @@
+ #include "host_context.h"
+ 
++#include <algorithm>
++#include <cstring>
++
+ #if defined(_WIN32)
+ #ifndef NOMINMAX
+ #define NOMINMAX
+@@ -9,6 +12,7 @@
+ #endif
+ #include <windows.h>
+ #elif defined(__APPLE__) && defined(__aarch64__)
++#include <pthread.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
+ 
+@@ -16,6 +20,7 @@ extern "C" void mkw_co_switch(void** targetSp, void** sourceSp);
+ extern "C" void* mkw_co_init(void* stackTop, void (*entry)(void*), void* argument);
+ #elif defined(__linux__) || (defined(__APPLE__) && defined(__x86_64__))
+ #include <libco.h>
++#include <pthread.h>
+ 
+ #include <cstdlib>
+ #include <unordered_map>
+@@ -25,6 +30,37 @@ extern "C" void* mkw_co_init(void* stackTop, void (*entry)(void*), void* argumen
+ 
+ namespace HostContext {
+ 
++#if !defined(_WIN32)
++namespace {
++// The calling thread's own stack, for the scheduler's context (it runs on it), as [low, top).
++void ThreadStack(std::uintptr_t* low, std::uintptr_t* top)
++{
++#if defined(__APPLE__)
++    const pthread_t self = pthread_self();
++    *top = reinterpret_cast<std::uintptr_t>(pthread_get_stackaddr_np(self));
++    *low = *top - pthread_get_stacksize_np(self);
++#else
++    *low = *top = 0;
++    pthread_attr_t attributes;
++    if (pthread_getattr_np(pthread_self(), &attributes) != 0) {
++        return;
++    }
++    void* address = nullptr;
++    std::size_t size = 0;
++    if (pthread_attr_getstack(&attributes, &address, &size) == 0) {
++        *low = reinterpret_cast<std::uintptr_t>(address);
++        *top = *low + size;
++    }
++    pthread_attr_destroy(&attributes);
++#endif
++}
++
++// libco's saved registers, at the start of a context's block: the stack pointer first, then the
++// rest (7 words on x86-64, 22 on ARM64); the scheduler's are in a 64-word buffer of libco's own.
++[[maybe_unused]] constexpr std::size_t kLibcoRegisterBytes = 256;
++} // namespace
++#endif
++
+ #if defined(_WIN32)
+ 
+ namespace {
+@@ -79,6 +115,9 @@ struct Context {
+     void* savedStackPointer = nullptr;
+     void* stack = nullptr;
+     std::size_t stackSize = 0;
++    // The usable stack, for save states: [stackLow, stackTop).
++    std::uintptr_t stackLow = 0;
++    std::uintptr_t stackTop = 0;
+ };
+ 
+ // Guest scheduling is confined to the initialized main host thread. Keeping
+@@ -90,6 +129,7 @@ Context* g_current = nullptr;
+ bool InitializeScheduler(Handle* scheduler)
+ {
+     auto* context = new Context();
++    ThreadStack(&context->stackLow, &context->stackTop);
+     g_current = context;
+     *scheduler = context;
+     return true;
+@@ -122,6 +162,8 @@ Handle Create(std::size_t stackSize, Entry entry, void* argument)
+         return nullptr;
+     }
+     context->stackSize = totalSize;
++    context->stackLow = reinterpret_cast<std::uintptr_t>(context->stack) + guardSize;
++    context->stackTop = reinterpret_cast<std::uintptr_t>(context->stack) + totalSize;
+ 
+     auto* stackTop = static_cast<char*>(context->stack) + totalSize;
+     context->savedStackPointer = mkw_co_init(stackTop, entry, argument);
+@@ -166,6 +208,9 @@ struct Context {
+     Entry entry = nullptr;
+     void* argument = nullptr;
+     bool ownsNative = false;
++    // The usable stack, for save states: [stackLow, stackTop).
++    std::uintptr_t stackLow = 0;
++    std::uintptr_t stackTop = 0;
+ };
+ 
+ thread_local Context* g_current = nullptr;
+@@ -197,6 +242,7 @@ bool InitializeScheduler(Handle* scheduler)
+         return false;
+     }
+ 
++    ThreadStack(&context->stackLow, &context->stackTop);
+     g_current = context;
+     g_contexts.emplace(context->native, context);
+     *scheduler = context;
+@@ -228,6 +274,9 @@ Handle Create(std::size_t stackSize, Entry entry, void* argument)
+         delete context;
+         return nullptr;
+     }
++    // libco keeps the saved registers at the start of the block and the stack after them.
++    context->stackLow = reinterpret_cast<std::uintptr_t>(context->native) + kLibcoRegisterBytes;
++    context->stackTop = reinterpret_cast<std::uintptr_t>(context->native) + stackSize;
+ 
+     g_contexts.emplace(context->native, context);
+     return context;
+@@ -267,4 +316,246 @@ void Switch(Handle target)
+ 
+ #endif
+ 
++
++#if defined(_WIN32)
++
++namespace {
++// The start of a fiber's own data, the same on x64 and ARM64: its copy of the TEB's stack fields,
++// and after them, 16-byte aligned, the CONTEXT that SwitchToFiber saves its registers into. Not
++// documented, so every use checks it: the saved stack pointer has to lie inside the stack.
++struct FiberHead {
++    void* fiberData;
++    void* exceptionList;
++    void* stackBase;
++    void* stackLimit;
++    void* deallocationStack;
++};
++constexpr std::size_t kFiberContextOffset = (sizeof(FiberHead) + 15) & ~std::size_t{15};
++constexpr std::uintptr_t kMaxStackBytes = std::uintptr_t{64} << 20;
++
++CONTEXT* FiberContext(void* fiber)
++{
++    return reinterpret_cast<CONTEXT*>(static_cast<unsigned char*>(fiber) + kFiberContextOffset);
++}
++
++std::uintptr_t SavedStackPointer(void* fiber)
++{
++#if defined(_M_ARM64) || defined(__aarch64__)
++    return static_cast<std::uintptr_t>(FiberContext(fiber)->Sp);
++#else
++    return static_cast<std::uintptr_t>(FiberContext(fiber)->Rsp);
++#endif
++}
++
++bool CheckParked(Handle context, const char** why)
++{
++    if (!context || IsCurrent(context)) {
++        *why = "a thread was running";
++        return false;
++    }
++    const auto* head = static_cast<const FiberHead*>(context);
++    const auto base = reinterpret_cast<std::uintptr_t>(head->stackBase);
++    const auto limit = reinterpret_cast<std::uintptr_t>(head->stackLimit);
++    const auto low = reinterpret_cast<std::uintptr_t>(head->deallocationStack);
++    const std::uintptr_t sp = SavedStackPointer(context);
++    if (base <= limit || limit < low || base - low > kMaxStackBytes || sp < limit || sp >= base) {
++        *why = "this version of Windows keeps its threads in a way this does not know";
++        return false;
++    }
++    return true;
++}
++} // namespace
++
++Handle Current()
++{
++    return GetCurrentFiber();
++}
++
++bool GetBounds(Handle context, Bounds* out, const char** why)
++{
++    if (!CheckParked(context, why)) {
++        return false;
++    }
++    const auto* head = static_cast<const FiberHead*>(context);
++    out->low = reinterpret_cast<std::uintptr_t>(head->deallocationStack);
++    out->top = reinterpret_cast<std::uintptr_t>(head->stackBase);
++    out->objectLow = reinterpret_cast<std::uintptr_t>(context);
++    out->objectHigh = out->objectLow + kFiberContextOffset + sizeof(CONTEXT);
++    return true;
++}
++
++bool CaptureParked(Handle context, std::uintptr_t top, ParkedImage* out, const char** why)
++{
++    if (!CheckParked(context, why)) {
++        return false;
++    }
++    const auto* head = static_cast<const FiberHead*>(context);
++    const auto base = reinterpret_cast<std::uintptr_t>(head->stackBase);
++    const std::uintptr_t low = SavedStackPointer(context) & ~std::uintptr_t{15};
++    if (top == 0) {
++        top = base;
++    }
++    if (top <= low || top > base) {
++        *why = "a thread's stack is not where it should be";
++        return false;
++    }
++    const auto* registers = reinterpret_cast<const unsigned char*>(FiberContext(context));
++    out->header.assign(registers, registers + sizeof(CONTEXT));
++    out->stackLow = low;
++    out->stackTop = top;
++    out->stack.assign(reinterpret_cast<const unsigned char*>(low), reinterpret_cast<const unsigned char*>(top));
++    return true;
++}
++
++bool PrepareRestore(Handle context, std::uintptr_t low, const char** why)
++{
++    if (!CheckParked(context, why)) {
++        return false;
++    }
++    auto* head = static_cast<FiberHead*>(context);
++    const auto limit = reinterpret_cast<std::uintptr_t>(head->stackLimit);
++    if (low >= limit) {
++        return true;
++    }
++    // Commit down to a page below the lowest byte, with the guard page under it as Windows keeps it,
++    // and keep the fiber's own limit in step (SwitchToFiber gives it to the thread).
++    SYSTEM_INFO info{};
++    GetSystemInfo(&info);
++    const std::uintptr_t page = info.dwPageSize;
++    const std::uintptr_t newLimit = (low & ~(page - 1)) - page;
++    const auto reserved = reinterpret_cast<std::uintptr_t>(head->deallocationStack);
++    if (newLimit < reserved + 4 * page) {
++        *why = "a thread's stack has no room for it";
++        return false;
++    }
++    DWORD old = 0;
++    if (!VirtualAlloc(reinterpret_cast<void*>(newLimit), limit - newLimit, MEM_COMMIT, PAGE_READWRITE) ||
++        !VirtualProtect(reinterpret_cast<void*>(newLimit), limit - newLimit, PAGE_READWRITE, &old) ||
++        !VirtualAlloc(reinterpret_cast<void*>(newLimit - page), page, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD)) {
++        *why = "a thread's stack could not grow";
++        return false;
++    }
++    head->stackLimit = reinterpret_cast<void*>(newLimit);
++    return true;
++}
++
++void RestoreParked(Handle context, const ParkedImage& image)
++{
++    std::memcpy(reinterpret_cast<void*>(image.stackLow), image.stack.data(), image.stack.size());
++    std::memcpy(FiberContext(context), image.header.data(), std::min(image.header.size(), sizeof(CONTEXT)));
++}
++
++#else
++
++namespace {
++// Where a parked context keeps what a switch saved: the bytes that hold its registers (or, on
++// Darwin ARM64, the pointer to them on its stack) and the stack pointer they give.
++struct ParkedView {
++    unsigned char* registers = nullptr;
++    std::size_t registerBytes = 0;
++    std::uintptr_t stackPointer = 0;
++    std::uintptr_t stackLow = 0;
++    std::uintptr_t stackTop = 0;
++};
++
++ParkedView ViewOf(Handle handle)
++{
++    auto* context = static_cast<Context*>(handle);
++    ParkedView view;
++#if defined(__APPLE__) && defined(__aarch64__)
++    // mkw_co_switch pushes the registers on the context's own stack and keeps only the pointer.
++    view.registers = reinterpret_cast<unsigned char*>(&context->savedStackPointer);
++    view.registerBytes = sizeof(context->savedStackPointer);
++    view.stackPointer = reinterpret_cast<std::uintptr_t>(context->savedStackPointer);
++#else
++    view.registers = static_cast<unsigned char*>(context->native);
++    view.registerBytes = kLibcoRegisterBytes;
++    view.stackPointer = *static_cast<const std::uintptr_t*>(context->native);
++#endif
++    view.stackLow = context->stackLow;
++    view.stackTop = context->stackTop;
++    return view;
++}
++
++bool CheckParked(Handle context, const char** why)
++{
++    if (!context || IsCurrent(context)) {
++        *why = "a thread was running";
++        return false;
++    }
++    const ParkedView view = ViewOf(context);
++    if (view.stackTop <= view.stackLow || view.stackPointer < view.stackLow || view.stackPointer >= view.stackTop) {
++        *why = "a thread's stack is not where it should be";
++        return false;
++    }
++    return true;
++}
++} // namespace
++
++Handle Current()
++{
++    return g_current;
++}
++
++bool GetBounds(Handle context, Bounds* out, const char** why)
++{
++    if (!CheckParked(context, why)) {
++        return false;
++    }
++    const ParkedView view = ViewOf(context);
++    out->low = view.stackLow;
++    out->top = view.stackTop;
++#if defined(__APPLE__) && defined(__aarch64__)
++    out->objectLow = reinterpret_cast<std::uintptr_t>(context);
++    out->objectHigh = out->objectLow + sizeof(Context);
++#else
++    // libco's block: its saved registers, just below the stack of a context it made.
++    out->objectLow = reinterpret_cast<std::uintptr_t>(view.registers);
++    out->objectHigh = out->objectLow + view.registerBytes;
++#endif
++    return true;
++}
++
++bool CaptureParked(Handle context, std::uintptr_t top, ParkedImage* out, const char** why)
++{
++    if (!CheckParked(context, why)) {
++        return false;
++    }
++    const ParkedView view = ViewOf(context);
++    const std::uintptr_t low = view.stackPointer & ~std::uintptr_t{15};
++    if (top == 0) {
++        top = view.stackTop;
++    }
++    if (top <= low || top > view.stackTop) {
++        *why = "a thread's stack is not where it should be";
++        return false;
++    }
++    out->header.assign(view.registers, view.registers + view.registerBytes);
++    out->stackLow = low;
++    out->stackTop = top;
++    out->stack.assign(reinterpret_cast<const unsigned char*>(low), reinterpret_cast<const unsigned char*>(top));
++    return true;
++}
++
++bool PrepareRestore(Handle context, std::uintptr_t low, const char** why)
++{
++    if (!CheckParked(context, why)) {
++        return false;
++    }
++    if (low < ViewOf(context).stackLow) {
++        *why = "a thread's stack has no room for it";
++        return false;
++    }
++    return true;
++}
++
++void RestoreParked(Handle context, const ParkedImage& image)
++{
++    const ParkedView view = ViewOf(context);
++    std::memcpy(reinterpret_cast<void*>(image.stackLow), image.stack.data(), image.stack.size());
++    std::memcpy(view.registers, image.header.data(), std::min(image.header.size(), view.registerBytes));
++}
++
++#endif
++
+ } // namespace HostContext
+diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
+index 8970d20..4a9de31 100644
+--- a/runtime/src/main.cpp
++++ b/runtime/src/main.cpp
+@@ -139,6 +139,7 @@ static bool HasQualcommGpu() {
+ #include "runtime_log.h"
+ #include "runtime_product.h"
+ #include "recomp_mod_loader.h"
++#include "save_states.h"
+ #include <aurora/aurora.h>
+ #include <aurora/gfx.h>
+ #include <dolphin/gx/GXAurora.h>
+@@ -1424,6 +1425,14 @@ static void TerminateHandler() {
+     std::_Exit(EXIT_FAILURE);
+ }
+ 
++// Enters the game. Its frame is where the guest host stack stops being the runtime's own: a save
++// state keeps the stack below it and leaves the frames above it as they are (save_states.h).
++[[gnu::noinline]] static void EnterGameEntry(uint32_t address, CpuContext* cpu) {
++    SaveStates::NoteGameEntryFrame(__builtin_frame_address(0));
++    InvokeIndirectCpu(address, cpu);
++    SaveStates::NoteGameEntryFrame(nullptr);
++}
++
+ // Runtime entry point: loads the configuration, brings up aurora and runs the game.
+ int RuntimeMain(int argc, char** argv) {
+     // Must run before the transcript duplicates stdout/stderr: it decides what
+@@ -1641,7 +1650,7 @@ int RuntimeMain(int argc, char** argv) {
+ 
+         {
+             GuestThreadScope guestThreadScope;
+-            InvokeIndirectCpu(entry->address, &cpu);
++            EnterGameEntry(entry->address, &cpu);
+         }
+         const uint32_t result = cpu.gpr[3];
+         RT_LOG(RT_TAG_RUNTIME) << label << " => 0x" << std::hex << result << std::dec << " (" << result << ")" << std::endl;
+diff --git a/runtime/src/ppc_helpers.cpp b/runtime/src/ppc_helpers.cpp
+index b69f990..e975dbc 100644
+--- a/runtime/src/ppc_helpers.cpp
++++ b/runtime/src/ppc_helpers.cpp
+@@ -5,8 +5,10 @@
+ #include "memory.h"
+ #include "runtime_log.h"
+ #include "timebase_contract.h"
++#include "save_state_hooks.h"
+ 
+ #include <array>
++#include <atomic>
+ #include <bitset>
+ #include <chrono>
+ #include <cmath>
+@@ -81,12 +83,15 @@ uint64_t InitialTimeBase()
+ }
+ 
+ const uint64_t g_timeBaseOrigin = InitialTimeBase();
++// Moved by a save state's load, so the time base goes on from where the state was saved.
++std::atomic<uint64_t> g_timeBaseShift{0};
+ 
+ uint64_t GetTimeBase() {
+     const auto elapsed = std::chrono::steady_clock::now() - g_timeBaseStart;
+     const auto nanoseconds =
+         std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+-    return g_timeBaseOrigin + TimeBaseContract::NanosecondsToTicks(static_cast<uint64_t>(nanoseconds));
++    return g_timeBaseOrigin + TimeBaseContract::NanosecondsToTicks(static_cast<uint64_t>(nanoseconds)) +
++           g_timeBaseShift.load(std::memory_order_relaxed);
+ }
+ 
+ constexpr uint32_t kFpscrFx = 1u << 31;
+@@ -160,6 +165,24 @@ inline void UpdateFpscrSummary(CpuContext* cpu)
+ 
+ } // namespace
+ 
++uint64_t SaveStateTimeBase() {
++    return GetTimeBase();
++}
++
++void SaveStateResumeTimeBase(uint64_t timeBase) {
++    g_timeBaseShift.fetch_add(timeBase - GetTimeBase(), std::memory_order_relaxed);
++}
++
++void SaveStateWriteCpuShadow(StateWriter& out) {
++    out.Pod(g_sprShadow);
++}
++
++void SaveStateReadCpuShadow(StateReader& in) {
++    in.Pod(g_sprShadow);
++    g_hasReservation = false;
++    g_reservationAddr = 0;
++}
++
+ extern "C" uint32_t PPC_UpdateCarryAdd(uint32_t lhs, uint32_t rhs, uint32_t carryIn)
+ {
+     const uint64_t sum = static_cast<uint64_t>(lhs) + static_cast<uint64_t>(rhs) + static_cast<uint64_t>(carryIn & 1u);
+diff --git a/runtime/src/save_states.cpp b/runtime/src/save_states.cpp
+new file mode 100644
+index 0000000..b82a6b6
+--- /dev/null
++++ b/runtime/src/save_states.cpp
+@@ -0,0 +1,1685 @@
++#include "save_states.h"
++
++#include "abi_bridge.h"
++#include "controller_button_names.h"
++#include "fiber_manager.h"
++#include "guest_abi/flat_memory.h"
++#include "guest_abi/memory_access.h"
++#include "guest_callback_state.h"
++#include "gx_guest_write.h"
++#include "gx_worker.h"
++#include "hle/audio/ax_dsp.h"
++#include "host_context.h"
++#include "memory.h"
++#include "recomp_achievements.h"
++#include "runtime_config.h"
++#include "runtime_log.h"
++#include "save_state_hooks.h"
++#include "save_state_stream.h"
++
++#include <SDL3/SDL_gamepad.h>
++#include <SDL3/SDL_scancode.h>
++#include <SDL3/SDL_stdinc.h>
++#include <xxhash.h>
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstdio>
++#include <cstring>
++#include <deque>
++#include <filesystem>
++#include <fstream>
++#include <iostream>
++#include <memory>
++#include <mutex>
++#include <optional>
++#include <thread>
++#include <unordered_map>
++#include <utility>
++#include <vector>
++
++#if defined(_WIN32)
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef PSAPI_VERSION
++#define PSAPI_VERSION 2
++#endif
++#include <windows.h>
++#include <psapi.h>
++extern "C" ULONG _tls_index;
++#elif defined(__APPLE__)
++#include <dlfcn.h>
++#include <mach-o/dyld.h>
++#include <mach-o/getsect.h>
++#include <mach-o/loader.h>
++#else
++#include <dlfcn.h>
++#include <elf.h>
++#include <link.h>
++#endif
++
++// zstd comes with aurora (its pipeline cache), which links it into every build; its header is not
++// on the runtime's include path, so the few calls used here are declared as zstd.h declares them.
++extern "C" {
++size_t ZSTD_compressBound(size_t srcSize);
++size_t ZSTD_compress(void* dst, size_t dstCapacity, const void* src, size_t srcSize, int compressionLevel);
++size_t ZSTD_decompress(void* dst, size_t dstCapacity, const void* src, size_t compressedSize);
++unsigned ZSTD_isError(size_t code);
++}
++
++namespace SaveStates {
++namespace {
++
++// ---------------------------------------------------------------------------------------------
++// The file: a header that can be read alone (to list the slots and refuse a state from elsewhere
++// before reading the rest), then the body compressed with zstd.
++// ---------------------------------------------------------------------------------------------
++
++constexpr char kMagic[8] = {'H', 'M', 'A', 'P', 'S', 'T', 'A', 'T'};
++constexpr uint32_t kFormat = 1;
++constexpr int kCompressionLevel = 3;
++
++struct Header {
++    int64_t savedAt = 0;
++    uint64_t build = 0;
++    std::array<char, 8> disc{};
++    std::string version;
++    std::string platform;
++    uint64_t bodyBytes = 0;
++    uint64_t bodyHash = 0;
++};
++
++constexpr const char* kPlatform =
++#if defined(__ANDROID__)
++    "Android"
++#elif defined(_WIN32)
++    "Windows"
++#elif defined(__APPLE__)
++    "macOS"
++#else
++    "Linux"
++#endif
++#if defined(__aarch64__) || defined(_M_ARM64)
++    " ARM64";
++#else
++    " x64";
++#endif
++
++void WriteHeader(StateWriter& out, const Header& header) {
++    out.Bytes(kMagic, sizeof(kMagic));
++    out.U32(kFormat);
++    out.Pod(header.savedAt);
++    out.U64(header.build);
++    out.Pod(header.disc);
++    out.String(header.version);
++    out.String(header.platform);
++    out.U64(header.bodyBytes);
++    out.U64(header.bodyHash);
++}
++
++// False when it is not a state file of this format.
++bool ReadHeader(StateReader& in, Header* header) {
++    char magic[sizeof(kMagic)] = {};
++    in.Bytes(magic, sizeof(magic));
++    if (!in.Ok() || std::memcmp(magic, kMagic, sizeof(kMagic)) != 0 || in.U32() != kFormat) {
++        return false;
++    }
++    in.Pod(header->savedAt);
++    header->build = in.U64();
++    in.Pod(header->disc);
++    header->version = in.String();
++    header->platform = in.String();
++    header->bodyBytes = in.U64();
++    header->bodyHash = in.U64();
++    return in.Ok();
++}
++
++std::string PackageVersion() {
++    const auto& root = RuntimeConfigFile::PortableRootDirectory();
++    if (!root) {
++        return {};
++    }
++    std::ifstream file(*root / "version.txt");
++    std::string version;
++    std::getline(file, version);
++    version = RuntimeConfigFile::Trim(version);
++    if (!version.empty() && (version[0] == 'v' || version[0] == 'V')) {
++        version.erase(0, 1);
++    }
++    return version;
++}
++
++// The disc the game was started from: its id, disc number and version (0x80000000, which the boot
++// copies from the disc header).
++std::array<char, 8> CurrentDisc() {
++    std::array<char, 8> disc{};
++    for (uint32_t i = 0; i < disc.size(); ++i) {
++        disc[i] = static_cast<char>(Memory::Read8(0x80000000u + i));
++    }
++    return disc;
++}
++
++std::string DiscName(const std::array<char, 8>& disc) {
++    std::string name;
++    for (int i = 0; i < 6; ++i) {
++        name += disc[i] >= 0x20 && disc[i] < 0x7F ? disc[i] : '?';
++    }
++    if (disc[7] != 0) {
++        name += " rev " + std::to_string(static_cast<unsigned char>(disc[7]));
++    }
++    return name;
++}
++
++// ---------------------------------------------------------------------------------------------
++// Where things are in this run: the program and its libraries, the guest host thread's
++// thread-locals and the runtime's heap tables. A parked host stack points into them.
++// ---------------------------------------------------------------------------------------------
++
++enum class RangeKind : uint8_t {
++    Stack = 1,         // a context's stack, key: its role
++    ContextObject = 2, // a context's own record, key: its role
++    ThreadLocals = 3,  // the guest host thread's thread-locals of this program
++    HeapBlock = 4,     // a runtime table in the heap (save_state_hooks.h), key: its number
++    GuestView = 5,     // a host view of a section of guest memory, key: the section's
++    Module = 6,        // the program or a library, by name
++};
++
++struct AddressRange {
++    RangeKind kind = RangeKind::Module;
++    uint64_t key = 0;
++    uint64_t low = 0;
++    uint64_t high = 0;
++    std::string name;
++    // For a library: what tells one build of it from another.
++    uint64_t identity = 0;
++    // For the stack of the thread that entered the game: where it entered (NoteGameEntryFrame). The
++    // frames above it are the runtime's own, laid out the same in every run, but where the stack
++    // starts below its top changes from run to run, so addresses in it go by their distance from here.
++    uint64_t anchor = 0;
++};
++
++// Everything here is read on the guest host thread.
++const char* kSelfModule = "<program>";
++thread_local char g_threadLocalAnchor = 0;
++
++#if defined(_WIN32)
++
++HMODULE SelfModule() {
++    HMODULE module = nullptr;
++    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                       reinterpret_cast<LPCWSTR>(&SelfModule), &module);
++    return module;
++}
++
++const IMAGE_NT_HEADERS* NtHeaders(HMODULE module) {
++    const auto* base = reinterpret_cast<const unsigned char*>(module);
++    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
++    return reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
++}
++
++uint64_t ComputeBuild() {
++    const HMODULE module = SelfModule();
++    const auto* nt = NtHeaders(module);
++    XXH3_state_t* state = XXH3_createState();
++    XXH3_64bits_reset(state);
++    XXH3_64bits_update(state, &nt->OptionalHeader.SizeOfImage, sizeof(nt->OptionalHeader.SizeOfImage));
++    const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
++    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
++        if (section->Characteristics & IMAGE_SCN_MEM_EXECUTE) {
++            XXH3_64bits_update(state, reinterpret_cast<const unsigned char*>(module) + section->VirtualAddress,
++                               section->Misc.VirtualSize);
++        }
++    }
++    const uint64_t hash = XXH3_64bits_digest(state);
++    XXH3_freeState(state);
++    return hash;
++}
++
++void AddModules(std::vector<AddressRange>& ranges, uint64_t build) {
++    HMODULE modules[1024];
++    DWORD needed = 0;
++    if (!EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &needed)) {
++        return;
++    }
++    const HMODULE self = SelfModule();
++    const DWORD count = std::min<DWORD>(needed / sizeof(HMODULE), 1024);
++    for (DWORD i = 0; i < count; ++i) {
++        MODULEINFO info{};
++        char name[MAX_PATH] = {};
++        if (!GetModuleInformation(GetCurrentProcess(), modules[i], &info, sizeof(info)) ||
++            !GetModuleBaseNameA(GetCurrentProcess(), modules[i], name, MAX_PATH)) {
++            continue;
++        }
++        const auto* nt = NtHeaders(modules[i]);
++        AddressRange range;
++        range.kind = RangeKind::Module;
++        range.low = reinterpret_cast<uint64_t>(info.lpBaseOfDll);
++        range.high = range.low + info.SizeOfImage;
++        if (modules[i] == self) {
++            range.name = kSelfModule;
++            range.identity = build;
++        } else {
++            range.name = name;
++            std::transform(range.name.begin(), range.name.end(), range.name.begin(),
++                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++            range.identity = (uint64_t{nt->FileHeader.TimeDateStamp} << 32) ^ nt->OptionalHeader.CheckSum ^
++                             (uint64_t{info.SizeOfImage} << 7);
++        }
++        ranges.push_back(std::move(range));
++    }
++}
++
++bool ThreadLocalBlock(uint64_t* low, uint64_t* high) {
++    // The TEB's ThreadLocalStoragePointer (at 0x58 on x64 and on ARM64) holds each module's block.
++    const auto* teb = reinterpret_cast<const unsigned char*>(NtCurrentTeb());
++    void* const* blocks = *reinterpret_cast<void* const* const*>(teb + 0x58);
++    const auto* nt = NtHeaders(SelfModule());
++    const auto& directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS];
++    if (blocks == nullptr || directory.VirtualAddress == 0) {
++        return false;
++    }
++    const auto* tls = reinterpret_cast<const IMAGE_TLS_DIRECTORY*>(
++        reinterpret_cast<const unsigned char*>(SelfModule()) + directory.VirtualAddress);
++    *low = reinterpret_cast<uint64_t>(blocks[_tls_index]);
++    *high = *low + (tls->EndAddressOfRawData - tls->StartAddressOfRawData) + tls->SizeOfZeroFill;
++    return true;
++}
++
++#elif defined(__APPLE__)
++
++uint64_t ComputeBuild();
++
++const mach_header_64* SelfHeader(intptr_t* slide) {
++    Dl_info info{};
++    dladdr(reinterpret_cast<const void*>(&ComputeBuild), &info);
++    const auto* header = static_cast<const mach_header_64*>(info.dli_fbase);
++    for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
++        if (reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(i)) == header) {
++            *slide = _dyld_get_image_vmaddr_slide(i);
++        }
++    }
++    return header;
++}
++
++template <typename F>
++void ForEachSegment(const mach_header_64* header, F&& visit) {
++    const auto* command = reinterpret_cast<const load_command*>(header + 1);
++    for (uint32_t i = 0; i < header->ncmds; ++i) {
++        if (command->cmd == LC_SEGMENT_64) {
++            visit(*reinterpret_cast<const segment_command_64*>(command));
++        }
++        command = reinterpret_cast<const load_command*>(reinterpret_cast<const char*>(command) + command->cmdsize);
++    }
++}
++
++uint64_t UuidOf(const mach_header_64* header) {
++    const auto* command = reinterpret_cast<const load_command*>(header + 1);
++    for (uint32_t i = 0; i < header->ncmds; ++i) {
++        if (command->cmd == LC_UUID) {
++            return XXH3_64bits(reinterpret_cast<const uuid_command*>(command)->uuid, 16);
++        }
++        command = reinterpret_cast<const load_command*>(reinterpret_cast<const char*>(command) + command->cmdsize);
++    }
++    return 0;
++}
++
++uint64_t ComputeBuild() {
++    intptr_t slide = 0;
++    const mach_header_64* header = SelfHeader(&slide);
++    uint64_t hash = UuidOf(header);
++    ForEachSegment(header, [&](const segment_command_64& segment) {
++        if (std::strncmp(segment.segname, "__TEXT", 16) == 0) {
++            hash ^= XXH3_64bits(reinterpret_cast<const void*>(segment.vmaddr + slide), segment.vmsize);
++        }
++    });
++    return hash;
++}
++
++void AddModules(std::vector<AddressRange>& ranges, uint64_t build) {
++    intptr_t selfSlide = 0;
++    const mach_header_64* self = SelfHeader(&selfSlide);
++    for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
++        const auto* header = reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(i));
++        const intptr_t slide = _dyld_get_image_vmaddr_slide(i);
++        if (header == nullptr || header->magic != MH_MAGIC_64) {
++            continue;
++        }
++        uint64_t low = UINT64_MAX;
++        uint64_t high = 0;
++        ForEachSegment(header, [&](const segment_command_64& segment) {
++            if (std::strncmp(segment.segname, "__PAGEZERO", 16) != 0 && segment.vmsize != 0) {
++                low = std::min<uint64_t>(low, segment.vmaddr + slide);
++                high = std::max<uint64_t>(high, segment.vmaddr + slide + segment.vmsize);
++            }
++        });
++        if (low >= high) {
++            continue;
++        }
++        AddressRange range;
++        range.kind = RangeKind::Module;
++        range.low = low;
++        range.high = high;
++        if (header == self) {
++            range.name = kSelfModule;
++            range.identity = build;
++        } else {
++            const char* path = _dyld_get_image_name(i);
++            const char* slash = path ? std::strrchr(path, '/') : nullptr;
++            range.name = slash ? slash + 1 : (path ? path : "?");
++            range.identity = UuidOf(header) ^ (high - low);
++        }
++        ranges.push_back(std::move(range));
++    }
++}
++
++bool ThreadLocalBlock(uint64_t* low, uint64_t* high) {
++    // Each image's thread-locals of a thread are one block of __thread_data and __thread_bss.
++    intptr_t slide = 0;
++    const mach_header_64* header = SelfHeader(&slide);
++    unsigned long data = 0;
++    unsigned long bss = 0;
++    getsectiondata(header, "__DATA", "__thread_data", &data);
++    getsectiondata(header, "__DATA", "__thread_bss", &bss);
++    const uint64_t size = std::max<uint64_t>(data + bss, 4096);
++    const auto anchor = reinterpret_cast<uint64_t>(&g_threadLocalAnchor);
++    *low = anchor - size;
++    *high = anchor + size;
++    return true;
++}
++
++#else
++
++struct ElfModule {
++    std::string name;
++    uint64_t low = UINT64_MAX;
++    uint64_t high = 0;
++    uint64_t identity = 0;
++    uint64_t tlsSize = 0;
++    bool self = false;
++    std::vector<std::pair<uint64_t, uint64_t>> code;
++};
++
++std::vector<ElfModule> ElfModules() {
++    std::vector<ElfModule> modules;
++    dl_iterate_phdr(
++        [](dl_phdr_info* info, size_t, void* user) -> int {
++            auto& list = *static_cast<std::vector<ElfModule>*>(user);
++            ElfModule module;
++            const char* path = info->dlpi_name;
++            const char* slash = path ? std::strrchr(path, '/') : nullptr;
++            module.name = slash ? slash + 1 : (path && *path ? path : "<main>");
++            const auto anchor = reinterpret_cast<uint64_t>(&ElfModules);
++            for (int i = 0; i < info->dlpi_phnum; ++i) {
++                const auto& phdr = info->dlpi_phdr[i];
++                const uint64_t start = info->dlpi_addr + phdr.p_vaddr;
++                if (phdr.p_type == PT_LOAD) {
++                    module.low = std::min(module.low, start);
++                    module.high = std::max(module.high, start + phdr.p_memsz);
++                    if ((phdr.p_flags & PF_X) && !(phdr.p_flags & PF_W)) {
++                        module.code.emplace_back(start, phdr.p_memsz);
++                    }
++                    if (anchor >= start && anchor < start + phdr.p_memsz) {
++                        module.self = true;
++                    }
++                } else if (phdr.p_type == PT_TLS) {
++                    module.tlsSize = phdr.p_memsz;
++                } else if (phdr.p_type == PT_NOTE) {
++                    // The GNU build id, when the library has one.
++                    const auto* note = reinterpret_cast<const unsigned char*>(start);
++                    const auto* end = note + phdr.p_memsz;
++                    while (note + 12 <= end) {
++                        uint32_t nameSize, descSize, type;
++                        std::memcpy(&nameSize, note, 4);
++                        std::memcpy(&descSize, note + 4, 4);
++                        std::memcpy(&type, note + 8, 4);
++                        const unsigned char* desc = note + 12 + ((nameSize + 3) & ~3u);
++                        if (desc + descSize > end) {
++                            break;
++                        }
++                        if (type == 3 /* NT_GNU_BUILD_ID */) {
++                            module.identity = XXH3_64bits(desc, descSize);
++                        }
++                        note = desc + ((descSize + 3) & ~3u);
++                    }
++                }
++            }
++            if (module.low < module.high) {
++                module.identity ^= module.high - module.low;
++                list.push_back(std::move(module));
++            }
++            return 0;
++        },
++        &modules);
++    return modules;
++}
++
++uint64_t ComputeBuild() {
++    for (const ElfModule& module : ElfModules()) {
++        if (module.self) {
++            uint64_t hash = module.high - module.low;
++            for (const auto& [start, size] : module.code) {
++                hash ^= XXH3_64bits(reinterpret_cast<const void*>(start), size);
++            }
++            return hash;
++        }
++    }
++    return 0;
++}
++
++void AddModules(std::vector<AddressRange>& ranges, uint64_t build) {
++    for (ElfModule& module : ElfModules()) {
++        AddressRange range;
++        range.kind = RangeKind::Module;
++        range.low = module.low;
++        range.high = module.high;
++        range.name = module.self ? kSelfModule : module.name;
++        range.identity = module.self ? build : module.identity;
++        ranges.push_back(std::move(range));
++    }
++}
++
++bool ThreadLocalBlock(uint64_t* low, uint64_t* high) {
++    // The program's block of a thread holds every thread-local of the program, so it lies within
++    // its size of any one of them.
++    for (const ElfModule& module : ElfModules()) {
++        if (module.self && module.tlsSize != 0) {
++            const auto anchor = reinterpret_cast<uint64_t>(&g_threadLocalAnchor);
++            *low = anchor - module.tlsSize;
++            *high = anchor + module.tlsSize;
++            return true;
++        }
++    }
++    return false;
++}
++
++#endif
++
++uint64_t Build() {
++    static const uint64_t build = ComputeBuild();
++    return build;
++}
++
++// The roles of the host contexts: the scheduler's, which the thread that entered the game runs
++// on, or a guest thread's, by its OSThread's address (never 0).
++constexpr uint32_t kSchedulerRole = 0;
++constexpr uint32_t kNoRole = 0xFFFFFFFFu;
++
++struct HostImage {
++    uint32_t role = kNoRole;
++    HostContext::ParkedImage image;
++};
++
++void AddSection(void* user, uint64_t key, uint8_t* hostView, uint64_t size) {
++    auto& ranges = *static_cast<std::vector<AddressRange>*>(user);
++    ranges.push_back({RangeKind::GuestView, key, reinterpret_cast<uint64_t>(hostView),
++                      reinterpret_cast<uint64_t>(hostView) + size, {}, size});
++}
++
++void AddHeapBlock(void* user, uint32_t key, const void* data, std::size_t size) {
++    auto& ranges = *static_cast<std::vector<AddressRange>*>(user);
++    if (data != nullptr && size != 0) {
++        ranges.push_back({RangeKind::HeapBlock, key, reinterpret_cast<uint64_t>(data),
++                          reinterpret_cast<uint64_t>(data) + size, {}, size});
++    }
++}
++
++// Everything but the contexts', which the caller adds.
++void AddProcessRanges(std::vector<AddressRange>& ranges) {
++    uint64_t low = 0;
++    uint64_t high = 0;
++    if (ThreadLocalBlock(&low, &high)) {
++        ranges.push_back({RangeKind::ThreadLocals, 0, low, high, {}, high - low});
++    }
++    SaveStateForEachHeapBlock(AddHeapBlock, &ranges);
++    GuestFlat::ForEachStorageSection(AddSection, &ranges);
++    AddModules(ranges, Build());
++}
++
++void AddContextRanges(std::vector<AddressRange>& ranges, uint32_t role, const HostContext::Bounds& bounds,
++                      uint64_t anchor) {
++    ranges.push_back({RangeKind::Stack, role, bounds.low, bounds.top, {}, 0, anchor});
++    ranges.push_back({RangeKind::ContextObject, role, bounds.objectLow, bounds.objectHigh, {},
++                      bounds.objectHigh - bounds.objectLow});
++}
++
++// Moves host addresses of the run that saved to where the same things are in this one.
++class AddressMover {
++public:
++    AddressMover(const std::vector<AddressRange>& before, const std::vector<AddressRange>& now) {
++        // The more particular kinds first, in case two ranges overlap.
++        for (const RangeKind kind : {RangeKind::Stack, RangeKind::ContextObject, RangeKind::ThreadLocals,
++                                     RangeKind::HeapBlock, RangeKind::GuestView, RangeKind::Module}) {
++            for (const AddressRange& old : before) {
++                if (old.kind != kind || old.high <= old.low) {
++                    continue;
++                }
++                Entry entry;
++                entry.oldLow = old.low;
++                entry.oldHigh = old.high;
++                entry.fromTop = kind == RangeKind::Stack;
++                entry.name = old.name.empty() ? std::string() : old.name;
++                const AddressRange* match = nullptr;
++                for (const AddressRange& range : now) {
++                    if (range.kind == kind && (kind == RangeKind::Module ? range.name == old.name : range.key == old.key)) {
++                        match = &range;
++                        break;
++                    }
++                }
++                if (match == nullptr || match->identity != old.identity ||
++                    (!entry.fromTop && match->high - match->low < old.high - old.low)) {
++                    entry.missing = true;
++                    if (entry.name.empty()) {
++                        entry.name = kind == RangeKind::HeapBlock ? "a table of the runtime" : "a part of the runtime";
++                    }
++                } else {
++                    entry.newLow = match->low;
++                    entry.newHigh = match->high;
++                    if (entry.fromTop && old.anchor != 0 && match->anchor != 0) {
++                        entry.oldAnchor = old.anchor;
++                        entry.newAnchor = match->anchor;
++                    }
++                }
++                entries_.push_back(std::move(entry));
++            }
++        }
++    }
++
++    uint64_t Move(uint64_t value) {
++        if (value < 0x10000) {
++            return value;
++        }
++        for (const Entry& entry : entries_) {
++            if (value < entry.oldLow || value >= entry.oldHigh) {
++                continue;
++            }
++            if (entry.missing) {
++                if (missing_.empty()) {
++                    missing_ = entry.name;
++                }
++                return value;
++            }
++            if (entry.oldAnchor != 0) {
++                const uint64_t moved = value - entry.oldAnchor + entry.newAnchor;
++                if (moved < entry.newLow || moved >= entry.newHigh) {
++                    if (missing_.empty()) {
++                        missing_ = "a thread's stack";
++                    }
++                    return value;
++                }
++                return moved;
++            }
++            if (entry.fromTop) {
++                const uint64_t distance = entry.oldHigh - value;
++                if (distance > entry.newHigh - entry.newLow) {
++                    if (missing_.empty()) {
++                        missing_ = "a thread's stack";
++                    }
++                    return value;
++                }
++                return entry.newHigh - distance;
++            }
++            return entry.newLow + (value - entry.oldLow);
++        }
++        return value;
++    }
++
++    void MoveWords(std::vector<unsigned char>& bytes) {
++        for (std::size_t offset = 0; offset + sizeof(uint64_t) <= bytes.size(); offset += sizeof(uint64_t)) {
++            uint64_t word;
++            std::memcpy(&word, bytes.data() + offset, sizeof(word));
++            const uint64_t moved = Move(word);
++            if (moved != word) {
++                std::memcpy(bytes.data() + offset, &moved, sizeof(moved));
++            }
++        }
++    }
++
++    // What a moved address needed and this run does not have (a library of another build), or empty.
++    const std::string& Missing() const { return missing_; }
++
++private:
++    struct Entry {
++        uint64_t oldLow = 0;
++        uint64_t oldHigh = 0;
++        uint64_t newLow = 0;
++        uint64_t newHigh = 0;
++        uint64_t oldAnchor = 0;
++        uint64_t newAnchor = 0;
++        bool fromTop = false;
++        bool missing = false;
++        std::string name;
++    };
++    std::vector<Entry> entries_;
++    std::string missing_;
++};
++
++void WriteRanges(StateWriter& out, const std::vector<AddressRange>& ranges) {
++    out.U32(static_cast<uint32_t>(ranges.size()));
++    for (const AddressRange& range : ranges) {
++        out.Pod(range.kind);
++        out.U64(range.key);
++        out.U64(range.low);
++        out.U64(range.high);
++        out.String(range.name);
++        out.U64(range.identity);
++        out.U64(range.anchor);
++    }
++}
++
++std::vector<AddressRange> ReadRanges(StateReader& in) {
++    std::vector<AddressRange> ranges;
++    for (uint32_t count = in.U32(), i = 0; i < count && in.Ok(); ++i) {
++        AddressRange range;
++        in.Pod(range.kind);
++        range.key = in.U64();
++        range.low = in.U64();
++        range.high = in.U64();
++        range.name = in.String();
++        range.identity = in.U64();
++        range.anchor = in.U64();
++        ranges.push_back(std::move(range));
++    }
++    return ranges;
++}
++
++// ---------------------------------------------------------------------------------------------
++// Guest memory: kept in 64 KiB chunks, leaving out the ones that are all zeros (most of MEM2).
++// ---------------------------------------------------------------------------------------------
++
++constexpr std::size_t kChunkBytes = 64 * 1024;
++
++bool IsZero(const uint8_t* bytes, std::size_t size) {
++    for (std::size_t i = 0; i + sizeof(uint64_t) <= size; i += sizeof(uint64_t)) {
++        uint64_t word;
++        std::memcpy(&word, bytes + i, sizeof(word));
++        if (word != 0) {
++            return false;
++        }
++    }
++    return true;
++}
++
++void WriteSection(void* user, uint64_t key, uint8_t* hostView, uint64_t size) {
++    auto& out = *static_cast<StateWriter*>(user);
++    std::vector<uint32_t> chunks;
++    for (uint64_t offset = 0; offset < size; offset += kChunkBytes) {
++        const std::size_t length = static_cast<std::size_t>(std::min<uint64_t>(kChunkBytes, size - offset));
++        if (!IsZero(hostView + offset, length)) {
++            chunks.push_back(static_cast<uint32_t>(offset / kChunkBytes));
++        }
++    }
++    out.U64(key);
++    out.U64(size);
++    out.U32(static_cast<uint32_t>(chunks.size()));
++    for (const uint32_t chunk : chunks) {
++        out.U32(chunk);
++    }
++    for (const uint32_t chunk : chunks) {
++        const uint64_t offset = uint64_t{chunk} * kChunkBytes;
++        out.Bytes(hostView + offset, static_cast<std::size_t>(std::min<uint64_t>(kChunkBytes, size - offset)));
++    }
++}
++
++struct SectionImage {
++    uint64_t key = 0;
++    uint64_t size = 0;
++    std::vector<uint32_t> chunks;
++    const uint8_t* bytes = nullptr; // inside the body
++};
++
++uint64_t ChunkLength(const SectionImage& image, uint32_t chunk) {
++    return std::min<uint64_t>(kChunkBytes, image.size - uint64_t{chunk} * kChunkBytes);
++}
++
++struct SectionCheck {
++    const std::vector<SectionImage>* images = nullptr;
++    std::size_t found = 0;
++};
++
++void CheckSection(void* user, uint64_t key, uint8_t*, uint64_t size) {
++    auto& check = *static_cast<SectionCheck*>(user);
++    for (const SectionImage& image : *check.images) {
++        if (image.key == key && image.size == size) {
++            ++check.found;
++        }
++    }
++}
++
++void RestoreSection(void* user, uint64_t key, uint8_t* hostView, uint64_t size) {
++    const auto& images = *static_cast<const std::vector<SectionImage>*>(user);
++    for (const SectionImage& image : images) {
++        if (image.key != key || image.size != size) {
++            continue;
++        }
++        std::size_t next = 0;
++        const uint8_t* source = image.bytes;
++        for (uint64_t offset = 0; offset < size; offset += kChunkBytes) {
++            const auto chunk = static_cast<uint32_t>(offset / kChunkBytes);
++            const auto length = static_cast<std::size_t>(ChunkLength(image, chunk));
++            if (next < image.chunks.size() && image.chunks[next] == chunk) {
++                std::memcpy(hostView + offset, source, length);
++                source += length;
++                ++next;
++            } else {
++                std::memset(hostView + offset, 0, length);
++            }
++        }
++        return;
++    }
++}
++
++// ---------------------------------------------------------------------------------------------
++// The slots: in memory, and on disk.
++// ---------------------------------------------------------------------------------------------
++
++struct SlotInfo {
++    std::time_t savedAt = 0;
++    std::string note;
++    // The body, while this session has it (it saved it or loaded it); otherwise it is in the file.
++    std::shared_ptr<const std::vector<uint8_t>> body;
++    Header header;
++};
++
++std::mutex g_slotMutex;
++std::array<SlotInfo, kSlotCount> g_slotInfo;
++std::once_flag g_scanOnce;
++
++std::filesystem::path StateFolder() {
++    return RuntimeConfigFile::ApplicationDataDirectory() / "SaveStates";
++}
++
++std::filesystem::path StatePath(int slot) {
++    return StateFolder() / ("state" + std::to_string(slot + 1) + ".bin");
++}
++
++// Why a state with this header will not load in this build, or empty.
++std::string Incompatibility(const Header& header) {
++    if (header.platform != kPlatform) {
++        return "it was saved on " + header.platform;
++    }
++    if (header.build != Build()) {
++        return "it was saved by another build of the game" +
++               (header.version.empty() ? std::string() : " (" + header.version + ")");
++    }
++    return {};
++}
++
++void ScanSlots() {
++    for (int slot = 0; slot < kSlotCount; ++slot) {
++        std::ifstream file(StatePath(slot), std::ios::binary);
++        if (!file) {
++            continue;
++        }
++        std::vector<uint8_t> bytes(4096);
++        file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
++        bytes.resize(static_cast<std::size_t>(file.gcount()));
++        StateReader in(bytes.data(), bytes.size());
++        Header header;
++        std::lock_guard<std::mutex> lock(g_slotMutex);
++        SlotInfo& info = g_slotInfo[slot];
++        if (info.savedAt != 0) {
++            continue; // saved in this session before the scan
++        }
++        if (!ReadHeader(in, &header)) {
++            info.savedAt = 0;
++            continue;
++        }
++        info.savedAt = static_cast<std::time_t>(header.savedAt);
++        info.header = header;
++        info.note = Incompatibility(header);
++        if (!info.note.empty()) {
++            info.note[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(info.note[0])));
++        }
++    }
++}
++
++void EnsureScanned() {
++    std::call_once(g_scanOnce, ScanSlots);
++}
++
++// The writer: a thread of its own that compresses each saved slot and writes it out, so a save
++// does not hold the game up.
++struct WriteJob {
++    int slot = 0;
++    bool erase = false;
++    Header header;
++    std::shared_ptr<const std::vector<uint8_t>> body;
++};
++
++struct Writer {
++    std::mutex mutex;
++    std::condition_variable wake;
++    std::deque<WriteJob> jobs;
++    bool started = false;
++};
++
++// Never destroyed: the thread may still be writing while the process exits.
++Writer& TheWriter() {
++    static Writer* writer = new Writer();
++    return *writer;
++}
++
++void SetMessage(std::string message);
++
++bool WriteFile(const WriteJob& job, std::string* error) {
++    std::error_code ec;
++    std::filesystem::create_directories(StateFolder(), ec);
++    const std::filesystem::path path = StatePath(job.slot);
++    std::filesystem::path temporary = path;
++    temporary += ".tmp";
++
++    std::vector<uint8_t> out;
++    StateWriter header(out);
++    WriteHeader(header, job.header);
++    const std::size_t headerBytes = out.size();
++    const std::size_t bound = ZSTD_compressBound(job.body->size());
++    out.resize(headerBytes + bound);
++    const std::size_t compressed =
++        ZSTD_compress(out.data() + headerBytes, bound, job.body->data(), job.body->size(), kCompressionLevel);
++    if (ZSTD_isError(compressed)) {
++        *error = "it could not be compressed";
++        return false;
++    }
++    out.resize(headerBytes + compressed);
++    {
++        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
++        file.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size()));
++        file.flush();
++        if (!file) {
++            *error = "the disk did not take it";
++            file.close();
++            std::filesystem::remove(temporary, ec);
++            return false;
++        }
++    }
++    std::filesystem::rename(temporary, path, ec);
++    if (ec) {
++        *error = ec.message();
++        std::filesystem::remove(temporary, ec);
++        return false;
++    }
++    return true;
++}
++
++void WriterLoop() {
++    Writer& writer = TheWriter();
++    for (;;) {
++        WriteJob job;
++        {
++            std::unique_lock<std::mutex> lock(writer.mutex);
++            writer.wake.wait(lock, [&] { return !writer.jobs.empty(); });
++            job = std::move(writer.jobs.front());
++            writer.jobs.pop_front();
++            // Only the newest write of a slot matters.
++            if (!job.erase && std::any_of(writer.jobs.begin(), writer.jobs.end(),
++                                          [&](const WriteJob& later) { return later.slot == job.slot; })) {
++                continue;
++            }
++        }
++        std::error_code ec;
++        if (job.erase) {
++            std::filesystem::remove(StatePath(job.slot), ec);
++            continue;
++        }
++        std::string error;
++        const auto started = std::chrono::steady_clock::now();
++        if (WriteFile(job, &error)) {
++            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
++            std::cerr << "[save-state] state " << job.slot + 1 << " written to " << StatePath(job.slot).string() << " in "
++                      << ms.count() << " ms" << std::endl;
++        } else {
++            SetMessage("Could not write state " + std::to_string(job.slot + 1) + " to disk: " + error +
++                       ". It is kept until the game is closed.");
++        }
++    }
++}
++
++void QueueWrite(WriteJob job) {
++    Writer& writer = TheWriter();
++    std::lock_guard<std::mutex> lock(writer.mutex);
++    if (!writer.started) {
++        writer.started = true;
++        std::thread(WriterLoop).detach();
++    }
++    writer.jobs.push_back(std::move(job));
++    writer.wake.notify_one();
++}
++
++// ---------------------------------------------------------------------------------------------
++// Saving and loading, on the save-state host context.
++// ---------------------------------------------------------------------------------------------
++
++// What the guest host thread's thread-locals were in the host context that asked.
++struct AmbientState {
++    CpuContext* cpu = nullptr;
++    bool nandDraining = false;
++    uint32_t fpControl = 0;
++};
++
++enum class Op : int { None = 0, Save = 1, Load = 2 };
++
++// The newest ask: the op in the low byte, the slot above it.
++std::atomic<int> g_request{0};
++std::atomic<int> g_currentSlot{0};
++std::atomic<uintptr_t> g_gameEntryFrame{0};
++int g_busyTries = 0;
++
++std::mutex g_messageMutex;
++std::string g_message;
++double g_messageTime = 0.0;
++
++// The job handed to the save-state host context, and where it goes back to.
++HostContext::Handle g_ownContext = nullptr;
++Op g_jobOp = Op::None;
++int g_jobSlot = 0;
++HostContext::Handle g_requester = nullptr;
++AmbientState g_requesterAmbient;
++HostContext::Handle g_resumeTarget = nullptr;
++AmbientState g_resumeAmbient;
++
++double SteadySeconds() {
++    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++
++void SetMessage(std::string message) {
++    std::cerr << "[save-state] " << message << std::endl;
++    std::lock_guard<std::mutex> lock(g_messageMutex);
++    g_message = std::move(message);
++    g_messageTime = SteadySeconds();
++}
++
++// The hooks, in the order they are written and read back.
++struct Hook {
++    void (*write)(StateWriter&);
++    void (*read)(StateReader&);
++};
++constexpr Hook kHooks[] = {
++    {SaveStateWriteCpuShadow, SaveStateReadCpuShadow}, {SaveStateWriteSleepTimers, SaveStateReadSleepTimers},
++    {SaveStateWriteInterrupts, SaveStateReadInterrupts}, {SaveStateWriteVi, SaveStateReadVi},
++    {SaveStateWriteAi, SaveStateReadAi},               {SaveStateWriteAx, SaveStateReadAx},
++    {SaveStateWriteGx, SaveStateReadGx},               {SaveStateWriteBluetooth, SaveStateReadBluetooth},
++};
++constexpr std::size_t kHookCount = sizeof(kHooks) / sizeof(kHooks[0]);
++
++// The role of a context in the fiber table, or kNoRole.
++uint32_t RoleOf(const Fiber::SaveStateImage& table, HostContext::Handle scheduler, const void* context) {
++    if (context == nullptr) {
++        return kNoRole;
++    }
++    if (context == scheduler) {
++        return kSchedulerRole;
++    }
++    for (const auto& [address, fiber] : table.fibers) {
++        if (fiber.fiber == context && !fiber.terminated) {
++            return address;
++        }
++    }
++    return kNoRole;
++}
++
++bool Capture(std::vector<uint8_t>& body, const char** why) {
++    const uintptr_t entryFrame = g_gameEntryFrame.load(std::memory_order_acquire);
++    HostContext::Handle scheduler = Fiber::GuestFiberManager::SchedulerContextForSaveState();
++    if (entryFrame == 0 || scheduler == nullptr) {
++        *why = "the game is not running yet";
++        return false;
++    }
++    Fiber::SaveStateImage table;
++    Fiber::GuestFiberManager::CaptureForSaveState(&table);
++
++    // Every live context once: the scheduler's, and each guest thread's of its own.
++    std::vector<std::pair<uint32_t, HostContext::Handle>> contexts{{kSchedulerRole, scheduler}};
++    for (const auto& [address, fiber] : table.fibers) {
++        if (fiber.fiber && !fiber.terminated && fiber.fiber != scheduler) {
++            contexts.emplace_back(address, fiber.fiber);
++        }
++    }
++    std::sort(contexts.begin() + 1, contexts.end());
++
++    std::vector<AddressRange> ranges;
++    std::vector<HostImage> hosts;
++    for (const auto& [role, context] : contexts) {
++        HostContext::Bounds bounds;
++        if (!HostContext::GetBounds(context, &bounds, why)) {
++            return false;
++        }
++        HostImage host;
++        host.role = role;
++        uintptr_t top = 0;
++        if (role == kSchedulerRole) {
++            if (entryFrame <= bounds.low || entryFrame >= bounds.top) {
++                *why = "the game's thread is not on its stack";
++                return false;
++            }
++            top = entryFrame;
++        }
++        if (!HostContext::CaptureParked(context, top, &host.image, why)) {
++            return false;
++        }
++        AddContextRanges(ranges, role, bounds, role == kSchedulerRole ? entryFrame : 0);
++        hosts.push_back(std::move(host));
++    }
++    AddProcessRanges(ranges);
++
++    const uint32_t resumeRole = RoleOf(table, scheduler, g_requester);
++    if (resumeRole == kNoRole) {
++        *why = "it was asked for from outside the game's threads";
++        return false;
++    }
++
++    StateWriter out(body);
++    WriteRanges(out, ranges);
++    out.U32(static_cast<uint32_t>(hosts.size()));
++    for (const HostImage& host : hosts) {
++        out.U32(host.role);
++        out.Blob(host.image.header);
++        out.U64(host.image.stackLow);
++        out.U64(host.image.stackTop);
++        out.Blob(host.image.stack);
++    }
++    out.U32(static_cast<uint32_t>(table.fibers.size()));
++    for (const auto& [address, fiber] : table.fibers) {
++        out.U32(address);
++        out.Pod(fiber);
++        out.U32(RoleOf(table, scheduler, fiber.fiber));
++    }
++    out.U32(static_cast<uint32_t>(table.threadGenerations.size()));
++    for (const auto& [address, generation] : table.threadGenerations) {
++        out.U32(address);
++        out.U64(generation);
++    }
++    out.U64(table.nextThreadGeneration);
++    out.U32(table.currentGuestThread);
++    out.U32(table.viRetracePending);
++    out.U32(resumeRole);
++    out.U64(reinterpret_cast<uint64_t>(g_requesterAmbient.cpu));
++    out.Pod(g_requesterAmbient.nandDraining);
++    out.U32(g_requesterAmbient.fpControl);
++
++    // Guest memory: the number of sections, then each.
++    uint32_t sections = 0;
++    GuestFlat::ForEachStorageSection([](void* user, uint64_t, uint8_t*, uint64_t) { ++*static_cast<uint32_t*>(user); },
++                                     &sections);
++    out.U32(sections);
++    GuestFlat::ForEachStorageSection(WriteSection, &out);
++
++    out.Pod(GetPersistentCpuContext());
++    out.U64(SaveStateTimeBase());
++    for (const Hook& hook : kHooks) {
++        std::vector<uint8_t> bytes;
++        StateWriter part(bytes);
++        hook.write(part);
++        out.Blob(bytes);
++    }
++    return true;
++}
++
++void Save(int slot) {
++    auto body = std::make_shared<std::vector<uint8_t>>();
++    body->reserve(64u << 20);
++    const char* why = "";
++    if (!Capture(*body, &why)) {
++        SetMessage(std::string("Could not save: ") + why + ".");
++        return;
++    }
++    Header header;
++    header.savedAt = static_cast<int64_t>(std::time(nullptr));
++    header.build = Build();
++    header.disc = CurrentDisc();
++    header.version = PackageVersion();
++    header.platform = kPlatform;
++    header.bodyBytes = body->size();
++    header.bodyHash = XXH3_64bits(body->data(), body->size());
++    {
++        std::lock_guard<std::mutex> lock(g_slotMutex);
++        SlotInfo& info = g_slotInfo[slot];
++        info.savedAt = static_cast<std::time_t>(header.savedAt);
++        info.note.clear();
++        info.body = body;
++        info.header = header;
++    }
++    QueueWrite({slot, false, header, body});
++    SetMessage("Saved state " + std::to_string(slot + 1) + ".");
++}
++
++// A state's body read back, with the views into it that a load uses.
++struct Parsed {
++    std::vector<AddressRange> ranges;
++    std::vector<HostImage> hosts;
++    Fiber::SaveStateImage table;
++    std::unordered_map<uint32_t, uint32_t> fiberRoles;
++    uint32_t resumeRole = kNoRole;
++    uint64_t ambientCpu = 0;
++    bool nandDraining = false;
++    uint32_t fpControl = 0;
++    std::vector<SectionImage> memory;
++    CpuContext persistentCpu{};
++    uint64_t timeBase = 0;
++    std::array<std::vector<uint8_t>, kHookCount> hooks;
++};
++
++bool Parse(const std::vector<uint8_t>& body, Parsed* state) {
++    StateReader in(body.data(), body.size());
++    state->ranges = ReadRanges(in);
++    for (uint32_t count = in.U32(), i = 0; i < count && in.Ok(); ++i) {
++        HostImage host;
++        host.role = in.U32();
++        const std::vector<uint8_t> header = in.Blob();
++        host.image.header.assign(header.begin(), header.end());
++        host.image.stackLow = in.U64();
++        host.image.stackTop = in.U64();
++        const std::vector<uint8_t> stack = in.Blob();
++        host.image.stack.assign(stack.begin(), stack.end());
++        state->hosts.push_back(std::move(host));
++    }
++    for (uint32_t count = in.U32(), i = 0; i < count && in.Ok(); ++i) {
++        const uint32_t address = in.U32();
++        Fiber::GuestFiber fiber;
++        in.Pod(fiber);
++        state->fiberRoles[address] = in.U32();
++        fiber.fiber = nullptr;
++        state->table.fibers[address] = fiber;
++    }
++    for (uint32_t count = in.U32(), i = 0; i < count && in.Ok(); ++i) {
++        const uint32_t address = in.U32();
++        state->table.threadGenerations[address] = in.U64();
++    }
++    state->table.nextThreadGeneration = in.U64();
++    state->table.currentGuestThread = in.U32();
++    state->table.viRetracePending = in.U32();
++    state->resumeRole = in.U32();
++    state->ambientCpu = in.U64();
++    in.Pod(state->nandDraining);
++    state->fpControl = in.U32();
++    for (uint32_t count = in.U32(), i = 0; i < count && in.Ok(); ++i) {
++        SectionImage image;
++        image.key = in.U64();
++        image.size = in.U64();
++        uint64_t bytes = 0;
++        for (uint32_t chunks = in.U32(), c = 0; c < chunks && in.Ok(); ++c) {
++            const uint32_t chunk = in.U32();
++            image.chunks.push_back(chunk);
++            bytes += ChunkLength(image, chunk);
++        }
++        image.bytes = in.Take(static_cast<std::size_t>(bytes));
++        state->memory.push_back(std::move(image));
++    }
++    in.Pod(state->persistentCpu);
++    state->timeBase = in.U64();
++    for (auto& hook : state->hooks) {
++        hook = in.Blob();
++    }
++    return in.Ok() && in.AtEnd();
++}
++
++// The body of a slot: the one this session has, or the file's, checked against its header.
++std::shared_ptr<const std::vector<uint8_t>> ReadBody(int slot, Header* header, std::string* why) {
++    {
++        std::lock_guard<std::mutex> lock(g_slotMutex);
++        if (g_slotInfo[slot].body) {
++            *header = g_slotInfo[slot].header;
++            return g_slotInfo[slot].body;
++        }
++    }
++    std::ifstream file(StatePath(slot), std::ios::binary);
++    if (!file) {
++        *why = "its file is gone";
++        return nullptr;
++    }
++    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
++    StateReader in(bytes.data(), bytes.size());
++    if (!ReadHeader(in, header)) {
++        *why = "its file is not a save state of this game";
++        return nullptr;
++    }
++    if (const std::string incompatible = Incompatibility(*header); !incompatible.empty()) {
++        *why = incompatible;
++        return nullptr;
++    }
++    // What is left after the header is the compressed body.
++    std::vector<uint8_t> probe;
++    StateWriter measure(probe);
++    WriteHeader(measure, *header);
++    if (probe.size() > bytes.size()) {
++        *why = "its file is damaged";
++        return nullptr;
++    }
++    auto body = std::make_shared<std::vector<uint8_t>>(static_cast<std::size_t>(header->bodyBytes));
++    const std::size_t size =
++        ZSTD_decompress(body->data(), body->size(), bytes.data() + probe.size(), bytes.size() - probe.size());
++    if (ZSTD_isError(size) || size != body->size() || XXH3_64bits(body->data(), body->size()) != header->bodyHash) {
++        *why = "its file is damaged";
++        return nullptr;
++    }
++    return body;
++}
++
++void Load(int slot) {
++    const std::string failed = "Could not load state " + std::to_string(slot + 1) + ": ";
++    Header header;
++    std::string why;
++    const std::shared_ptr<const std::vector<uint8_t>> body = ReadBody(slot, &header, &why);
++    if (!body) {
++        SetMessage(failed + why + ".");
++        return;
++    }
++    if (header.disc != CurrentDisc()) {
++        SetMessage(failed + "it was saved with another disc (" + DiscName(header.disc) + ").");
++        return;
++    }
++    Parsed state;
++    if (!Parse(*body, &state)) {
++        SetMessage(failed + "its file is damaged.");
++        return;
++    }
++    SectionCheck sections{&state.memory};
++    GuestFlat::ForEachStorageSection(CheckSection, &sections);
++    if (sections.found != state.memory.size()) {
++        SetMessage(failed + "the game's memory is laid out differently.");
++        return;
++    }
++
++    // The context each saved one goes into: the scheduler's; a guest thread's own, while it has one;
++    // or a new one. Whatever made one here is undone if the load stops before changing anything.
++    HostContext::Handle scheduler = Fiber::GuestFiberManager::SchedulerContextForSaveState();
++    const uintptr_t entryFrame = g_gameEntryFrame.load(std::memory_order_acquire);
++    if (scheduler == nullptr || entryFrame == 0) {
++        SetMessage(failed + "the game is not running yet.");
++        return;
++    }
++    Fiber::SaveStateImage live;
++    Fiber::GuestFiberManager::CaptureForSaveState(&live);
++    std::unordered_map<uint32_t, HostContext::Handle> targets;
++    std::vector<HostContext::Handle> created;
++    const auto undo = [&](const std::string& reason) {
++        for (HostContext::Handle context : created) {
++            HostContext::Destroy(context);
++        }
++        SetMessage(failed + reason + ".");
++    };
++    for (const HostImage& host : state.hosts) {
++        if (host.role == kSchedulerRole) {
++            targets[host.role] = scheduler;
++            continue;
++        }
++        const auto it = live.fibers.find(host.role);
++        if (it != live.fibers.end() && it->second.fiber && !it->second.terminated && it->second.fiber != scheduler) {
++            targets[host.role] = it->second.fiber;
++            continue;
++        }
++        HostContext::Handle context = Fiber::GuestFiberManager::CreateContextForSaveState(host.role);
++        if (context == nullptr) {
++            undo("there is no room for a thread of the game");
++            return;
++        }
++        created.push_back(context);
++        targets[host.role] = context;
++    }
++    if (targets.find(kSchedulerRole) == targets.end() || targets.find(state.resumeRole) == targets.end()) {
++        undo("its file is damaged");
++        return;
++    }
++
++    // Where everything is now, and the stacks moved there.
++    std::vector<AddressRange> ranges;
++    const char* problem = "";
++    for (const auto& [role, context] : targets) {
++        HostContext::Bounds bounds;
++        if (!HostContext::GetBounds(context, &bounds, &problem)) {
++            undo(problem);
++            return;
++        }
++        AddContextRanges(ranges, role, bounds, role == kSchedulerRole ? entryFrame : 0);
++    }
++    AddProcessRanges(ranges);
++    AddressMover mover(state.ranges, ranges);
++    for (HostImage& host : state.hosts) {
++        const uint64_t low = host.image.stackLow;
++        const uint64_t top = host.image.stackTop;
++        mover.MoveWords(host.image.header);
++        mover.MoveWords(host.image.stack);
++        host.image.stackLow = mover.Move(low);
++        host.image.stackTop = mover.Move(top - 1) + 1;
++        if (host.image.stackTop - host.image.stackLow != top - low) {
++            undo("a thread's stack is not where it should be");
++            return;
++        }
++        if (!HostContext::PrepareRestore(targets[host.role], host.image.stackLow, &problem)) {
++            undo(problem);
++            return;
++        }
++    }
++    const uint64_t ambientCpu = mover.Move(state.ambientCpu);
++    if (!mover.Missing().empty()) {
++        undo("it needs " + mover.Missing() + " as it was then, and this one is another version");
++        return;
++    }
++
++    // From here on nothing fails.
++    Memory::ClearDeferredReads();
++    for (const HostImage& host : state.hosts) {
++        HostContext::RestoreParked(targets[host.role], host.image);
++    }
++    for (auto& [address, fiber] : state.table.fibers) {
++        const auto role = state.fiberRoles.find(address);
++        if (role != state.fiberRoles.end() && role->second != kNoRole) {
++            const auto target = targets.find(role->second);
++            fiber.fiber = target != targets.end() ? target->second : nullptr;
++        }
++    }
++    // The contexts of this run that the restored game does not know.
++    std::vector<void*> retire;
++    for (const auto& [address, fiber] : live.fibers) {
++        if (fiber.fiber && fiber.fiber != scheduler &&
++            std::none_of(targets.begin(), targets.end(), [&](const auto& t) { return t.second == fiber.fiber; })) {
++            retire.push_back(fiber.fiber);
++        }
++    }
++    Fiber::GuestFiberManager::RestoreForSaveState(state.table, retire);
++    GuestFlat::ForEachStorageSection(RestoreSection, &state.memory);
++    // Every cache that trusts a range of guest memory until it is written (textures, display lists)
++    // has to look at it again: MEM1 and MEM2 changed under them without a store they saw.
++    GxGuestWrite::NotifyWrite(0x80000000u, 0x01800000u);
++    GxGuestWrite::NotifyWrite(0x90000000u, 0x08000000u);
++    GetPersistentCpuContext() = state.persistentCpu;
++    SaveStateResumeTimeBase(state.timeBase);
++    for (std::size_t i = 0; i < kHookCount; ++i) {
++        StateReader part(state.hooks[i].data(), state.hooks[i].size());
++        kHooks[i].read(part);
++    }
++    AxDspHle::InitAram();
++    RecompAchievements::NoteCheat("save state");
++    g_resumeTarget = targets[state.resumeRole];
++    g_resumeAmbient = {reinterpret_cast<CpuContext*>(ambientCpu), state.nandDraining, state.fpControl};
++    {
++        // Kept, so loading it again in this session needs no reading.
++        std::lock_guard<std::mutex> lock(g_slotMutex);
++        g_slotInfo[slot].body = body;
++        g_slotInfo[slot].header = header;
++    }
++    SetMessage("Loaded state " + std::to_string(slot + 1) + ".");
++}
++
++// The save-state host context: runs one job each time it is switched to, then goes back.
++void OwnContextEntry(void*) {
++    for (;;) {
++        if (g_jobOp == Op::Save) {
++            Save(g_jobSlot);
++        } else if (g_jobOp == Op::Load) {
++            Load(g_jobSlot);
++        }
++        g_jobOp = Op::None;
++        HostContext::Switch(g_resumeTarget);
++    }
++}
++
++void Request(Op op, int slot) {
++    if (slot < 0 || slot >= kSlotCount) {
++        return;
++    }
++    g_request.store(static_cast<int>(op) | (slot << 8), std::memory_order_release);
++}
++
++} // namespace
++
++bool Supported() {
++    return true;
++}
++
++void RequestSave(int slot) {
++    Request(Op::Save, slot);
++}
++
++void RequestLoad(int slot) {
++    Request(Op::Load, slot);
++}
++
++void DeleteSlot(int slot) {
++    if (slot < 0 || slot >= kSlotCount) {
++        return;
++    }
++    EnsureScanned();
++    {
++        std::lock_guard<std::mutex> lock(g_slotMutex);
++        g_slotInfo[slot] = SlotInfo{};
++    }
++    QueueWrite({slot, true, {}, nullptr});
++    SetMessage("Deleted state " + std::to_string(slot + 1) + ".");
++}
++
++void NoteGameEntryFrame(const void* frame) {
++    g_gameEntryFrame.store(reinterpret_cast<uintptr_t>(frame), std::memory_order_release);
++}
++
++int CurrentSlot() {
++    return g_currentSlot.load(std::memory_order_relaxed);
++}
++
++void SetCurrentSlot(int slot) {
++    if (slot >= 0 && slot < kSlotCount) {
++        g_currentSlot.store(slot, std::memory_order_relaxed);
++    }
++}
++
++std::time_t SavedAt(int slot) {
++    if (slot < 0 || slot >= kSlotCount) {
++        return 0;
++    }
++    EnsureScanned();
++    std::lock_guard<std::mutex> lock(g_slotMutex);
++    return g_slotInfo[slot].savedAt;
++}
++
++std::string SlotNote(int slot) {
++    if (slot < 0 || slot >= kSlotCount) {
++        return {};
++    }
++    EnsureScanned();
++    std::lock_guard<std::mutex> lock(g_slotMutex);
++    return g_slotInfo[slot].note;
++}
++
++std::string LastMessage() {
++    std::lock_guard<std::mutex> lock(g_messageMutex);
++    return g_message;
++}
++
++double LastMessageTime() {
++    std::lock_guard<std::mutex> lock(g_messageMutex);
++    return g_messageTime;
++}
++
++void AtIdle(CpuContext* cpu) {
++    (void)cpu;
++    const int request = g_request.load(std::memory_order_acquire);
++    if (request == 0) {
++        return;
++    }
++    const auto op = static_cast<Op>(request & 0xFF);
++    const int slot = request >> 8;
++    if (!Supported() || !Fiber::GuestFiberManager::IsInitialized() || HostContext::Current() == nullptr ||
++        g_gameEntryFrame.load(std::memory_order_acquire) == 0) {
++        g_request.store(0);
++        SetMessage("Save states are not ready yet: try again once the game is running.");
++        return;
++    }
++    if (op == Op::Load && SavedAt(slot) == 0) {
++        g_request.store(0);
++        SetMessage("State " + std::to_string(slot + 1) + " is empty.");
++        return;
++    }
++
++    // Everything outside the guest threads has to be still too. The GX drain may run guest
++    // callbacks, so it happens here, on a guest thread's context, before switching away.
++    GxWorker::Sync();
++    AxDspHle::JoinMixWorker();
++    if (!SaveStateGxIdle() || !SaveStateNandIdle()) {
++        // The game is in the middle of something (a display list, a file): try again shortly.
++        if (++g_busyTries < 600) {
++            return;
++        }
++        g_busyTries = 0;
++        g_request.store(0);
++        SetMessage("Could not save or load: the game stayed busy. Try again in a moment.");
++        return;
++    }
++    g_busyTries = 0;
++    if (g_request.exchange(0, std::memory_order_acq_rel) != request) {
++        return; // A newer ask came in; it is handled at the next idle.
++    }
++    if (op == Op::Save) {
++        MemoryInline::ResolveDeferredReads(0x80000000u, 0x01800000u);
++        MemoryInline::ResolveDeferredReads(0x90000000u, 0x08000000u);
++    }
++
++    if (!g_ownContext) {
++        // Reading and unpacking a state file runs on it too.
++        g_ownContext = HostContext::Create(1024 * 1024, OwnContextEntry, nullptr);
++        if (!g_ownContext) {
++            SetMessage("Could not save or load: no room for its host context.");
++            return;
++        }
++    }
++    g_jobOp = op;
++    g_jobSlot = slot;
++    g_requester = HostContext::Current();
++    g_requesterAmbient = {TryGetCpuContext(), GuestCallbacks::nandDraining, MkwGetHostFpControl()};
++    g_resumeTarget = g_requester;
++    g_resumeAmbient = g_requesterAmbient;
++    HostContext::Switch(g_ownContext);
++
++    // Back on a guest thread's host context: this one, or after a load the one that saved.
++    g_currentCpuContext = g_resumeAmbient.cpu;
++    GuestCallbacks::nandDraining = g_resumeAmbient.nandDraining;
++    if (g_resumeAmbient.cpu) {
++        MkwApplyHostNiMode(g_resumeAmbient.cpu->fpscr);
++    } else {
++        MkwRestoreHostMxcsr(g_resumeAmbient.fpControl);
++    }
++}
++
++void NextSlot() {
++    SetCurrentSlot((CurrentSlot() + 1) % kSlotCount);
++    SetMessage("State " + std::to_string(CurrentSlot() + 1) + " selected.");
++}
++
++namespace {
++
++constexpr int kActions = static_cast<int>(Action::Count);
++// The lines in [mods], and what they are at first: F5, F7 and F6; on the controller, Back (Select,
++// Create, −) held with RB (R1, R) to save, LB (L1, L) to load, and the D-pad's right for the next
++// slot. The launcher has the same (launcher_core.cpp kModControls).
++constexpr const char* kLines[kActions] = {"save_state_save", "save_state_load", "save_state_slot", "save_state_hold"};
++constexpr int32_t kDefaultKeys[kActions] = {SDL_SCANCODE_F5, SDL_SCANCODE_F7, SDL_SCANCODE_F6, -1};
++constexpr const char* kDefaultButtons[kActions] = {"right_shoulder", "left_shoulder", "dpad_right", "back"};
++constexpr const char* kPadOnLine = "save_state_buttons";
++
++std::mutex g_controlsMutex;
++Controls g_controls;
++bool g_controlsRead = false;
++std::atomic<bool> g_comboHeld{false};
++
++Controls& ControlsLocked() {
++    if (!g_controlsRead) {
++        g_controlsRead = true;
++        g_controls.padOn = RuntimeConfigFile::ModEnabled(kPadOnLine);
++        for (int i = 0; i < kActions; ++i) {
++            const std::string line = kLines[i];
++            g_controls.keys[i] =
++                static_cast<int32_t>(RuntimeConfigFile::ModNumber(line + "_key", kDefaultKeys[i]));
++            const auto* item = ControllerNames::FindNativeButton(
++                RuntimeConfigFile::ModText(line + "_button", kDefaultButtons[i]));
++            g_controls.buttons[i] = item != nullptr ? item->nativeButton : PAD_NATIVE_BUTTON_DISABLED;
++        }
++    }
++    return g_controls;
++}
++
++bool ButtonHeld(SDL_Gamepad* pad, uint32_t button) {
++    if (button == PAD_NATIVE_BUTTON_DISABLED || button == PAD_NATIVE_BUTTON_INVALID) {
++        return false;
++    }
++    if (PADIsAxisButton(button)) {
++        const int value = SDL_GetGamepadAxis(pad, static_cast<SDL_GamepadAxis>(PADAxisButtonAxis(button)));
++        return PADAxisButtonNegative(button) ? value <= -16384 : value >= 16384;
++    }
++    return SDL_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(button));
++}
++
++} // namespace
++
++Controls GetControls() {
++    std::lock_guard<std::mutex> lock(g_controlsMutex);
++    return ControlsLocked();
++}
++
++void SetPadOn(bool on) {
++    std::lock_guard<std::mutex> lock(g_controlsMutex);
++    ControlsLocked().padOn = on;
++    RuntimeConfigFile::SetModEnabled(kPadOnLine, on);
++}
++
++void SetKey(Action action, int32_t scancode) {
++    const int i = static_cast<int>(action);
++    std::lock_guard<std::mutex> lock(g_controlsMutex);
++    ControlsLocked().keys[i] = scancode;
++    RuntimeConfigFile::SetModNumber(std::string(kLines[i]) + "_key", scancode);
++}
++
++void SetButton(Action action, uint32_t nativeButton) {
++    const int i = static_cast<int>(action);
++    std::lock_guard<std::mutex> lock(g_controlsMutex);
++    ControlsLocked().buttons[i] = nativeButton;
++    RuntimeConfigFile::SetModText(std::string(kLines[i]) + "_button",
++                                  ControllerNames::NativeButtonForValue(nativeButton).configName);
++}
++
++const char* ActionName(Action action) {
++    switch (action) {
++    case Action::Save: return "Save";
++    case Action::Load: return "Load";
++    case Action::Slot: return "Next state";
++    case Action::Hold: return "Hold";
++    default: return "";
++    }
++}
++
++void PollController() {
++    static bool s_was[kActions] = {};
++    const Controls controls = GetControls();
++    bool held[kActions] = {};
++    if (Supported() && controls.padOn) {
++        int count = 0;
++        SDL_JoystickID* ids = SDL_GetGamepads(&count);
++        for (int p = 0; ids != nullptr && p < count; ++p) {
++            if (SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[p])) {
++                for (int i = 0; i < kActions; ++i) {
++                    held[i] = held[i] || ButtonHeld(pad, controls.buttons[i]);
++                }
++            }
++        }
++        SDL_free(ids);
++    }
++    const int hold = static_cast<int>(Action::Hold);
++    if (held[hold]) {
++        if (held[0] && !s_was[0]) RequestSave(CurrentSlot());
++        if (held[1] && !s_was[1]) RequestLoad(CurrentSlot());
++        if (held[2] && !s_was[2]) NextSlot();
++    }
++    // The combination lasts until its last button is let go, so letting go of the hold button first
++    // does not hand the other one to the game.
++    const bool other = held[0] || held[1] || held[2];
++    g_comboHeld.store(held[hold] || (g_comboHeld.load(std::memory_order_relaxed) && other),
++                      std::memory_order_relaxed);
++    std::copy(std::begin(held), std::end(held), std::begin(s_was));
++}
++
++bool ControllerComboHeld() {
++    return g_comboHeld.load(std::memory_order_relaxed);
++}
++
++} // namespace SaveStates
+diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
+index c49e837..8097331 100644
+--- a/runtime/src/settings_overlay.cpp
++++ b/runtime/src/settings_overlay.cpp
+@@ -16,6 +16,7 @@
+ #include "perf_stats.h"
+ #include "runtime_config.h"
+ #include "game_mods.h"
++#include "save_states.h"
+ #include "hle_stubs.h"
+ #include "runtime_log.h"
+ #include "wiimote_host.h"
+@@ -37,6 +38,7 @@
+ #include <cctype>
+ #include <charconv>
+ #include <chrono>
++#include <ctime>
+ #include <cmath>
+ #include <cstdint>
+ #include <cstdio>
+@@ -476,11 +478,22 @@ const char* KeyBindingName(int scancode) {
+     }
+ }
+ 
+-enum class RebindKind { KeyboardButton, KeyboardAxis, Controller, MuteHotkey, FastForwardKey, FastForwardButton };
++enum class RebindKind {
++    KeyboardButton,
++    KeyboardAxis,
++    Controller,
++    MuteHotkey,
++    FastForwardKey,
++    FastForwardButton,
++    // A save state's key or controller button; the target is its SaveStates::Action.
++    SaveStateKey,
++    SaveStateButton,
++};
+ 
+ // Kinds that wait for a controller button instead of a key.
+ bool IsControllerRebind(RebindKind kind) {
+-    return kind == RebindKind::Controller || kind == RebindKind::FastForwardButton;
++    return kind == RebindKind::Controller || kind == RebindKind::FastForwardButton ||
++           kind == RebindKind::SaveStateButton;
+ }
+ 
+ // The key and controller button held to fast-forward (see VI_HLE_SetFastForwardBinding).
+@@ -533,6 +546,16 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
+ 
+ void CompleteRebind(uint32_t value) {
+     const auto& capture = g_rebind;
++    if (capture.kind == RebindKind::SaveStateKey) {
++        SaveStates::SetKey(static_cast<SaveStates::Action>(capture.target), static_cast<int32_t>(value));
++        g_rebind.active = false;
++        return;
++    }
++    if (capture.kind == RebindKind::SaveStateButton) {
++        SaveStates::SetButton(static_cast<SaveStates::Action>(capture.target), value);
++        g_rebind.active = false;
++        return;
++    }
+     if (capture.kind == RebindKind::FastForwardKey || capture.kind == RebindKind::FastForwardButton) {
+         if (capture.kind == RebindKind::FastForwardKey) {
+             g_fastForwardScancode = static_cast<int32_t>(value);
+@@ -594,7 +617,8 @@ void DrawRebindPrompt() {
+         ImGui::Text("Rebind: %s", g_rebind.label.c_str());
+         ImGui::TextUnformatted(IsControllerRebind(g_rebind.kind)
+             ? "Press a controller button, pull a trigger, or move a stick."
+-            : g_rebind.kind == RebindKind::MuteHotkey || g_rebind.kind == RebindKind::FastForwardKey
++            : g_rebind.kind == RebindKind::MuteHotkey || g_rebind.kind == RebindKind::FastForwardKey ||
++                      g_rebind.kind == RebindKind::SaveStateKey
+                 ? "Press a keyboard key."
+                 : "Press a keyboard key or click a mouse button.");
+         ImGui::TextUnformatted("Release any held input first. Backspace or Delete clears the mapping.");
+@@ -620,6 +644,7 @@ void DrawRebindPrompt() {
+             for (int i = 1; i <= 5 && g_rebind.active; ++i)
+                 if (!overControl && g_rebind.kind != RebindKind::MuteHotkey &&
+                     g_rebind.kind != RebindKind::FastForwardKey &&
++                    g_rebind.kind != RebindKind::SaveStateKey &&
+                     (mouse & ~g_rebind.mouse & (1u << (i - 1))) != 0) CompleteRebind(static_cast<uint32_t>(-i - 1));
+             g_rebind.mouse = mouse;
+         } else if (g_rebind.active && SDL_GetKeyboardFocus() != nullptr && IsControllerRebind(g_rebind.kind)) {
+@@ -1952,6 +1977,222 @@ void DrawRendererSection(double refreshRate, bool vsync) {
+ 
+ } // namespace debug_overlay
+ 
++// Save states (save_states.h): three slots, the one F5 and F7 use picked here.
++// A controller button's name as the connected controller has it printed (an Xbox controller's LB is
++// a PlayStation controller's L1 and a Nintendo controller's L), or every maker's name when none is
++// connected or it is of another kind. The binding is the button's place, the same on all of them.
++std::string PadButtonName(uint32_t button) {
++    const NativeButtonItem& item = NativeButtonForValue(button);
++    if (button == PAD_NATIVE_BUTTON_DISABLED) {
++        return "None";
++    }
++    SDL_Gamepad* pad = nullptr;
++    int count = 0;
++    if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {
++        if (count > 0) pad = SDL_GetGamepadFromID(ids[0]);
++        SDL_free(ids);
++    }
++    if (pad == nullptr) {
++        return item.label;
++    }
++    enum { Xbox, PlayStation, Nintendo, Other } maker = Other;
++    switch (SDL_GetGamepadType(pad)) {
++    case SDL_GAMEPAD_TYPE_XBOX360:
++    case SDL_GAMEPAD_TYPE_XBOXONE: maker = Xbox; break;
++    case SDL_GAMEPAD_TYPE_PS3:
++    case SDL_GAMEPAD_TYPE_PS4:
++    case SDL_GAMEPAD_TYPE_PS5: maker = PlayStation; break;
++    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
++    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
++    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
++    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: maker = Nintendo; break;
++    default: break;
++    }
++    if (maker == Other) {
++        return item.label;
++    }
++    struct Names { const char* xbox; const char* playStation; const char* nintendo; };
++    auto pick = [&](const Names& names) { return std::string(maker == Xbox ? names.xbox : maker == PlayStation ? names.playStation : names.nintendo); };
++    if (PADIsAxisButton(button)) {
++        const auto axis = static_cast<SDL_GamepadAxis>(PADAxisButtonAxis(button));
++        if (axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER) return pick({"LT", "L2", "ZL"});
++        if (axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) return pick({"RT", "R2", "ZR"});
++        return item.label;
++    }
++    switch (static_cast<SDL_GamepadButton>(button)) {
++    case SDL_GAMEPAD_BUTTON_SOUTH:
++    case SDL_GAMEPAD_BUTTON_EAST:
++    case SDL_GAMEPAD_BUTTON_WEST:
++    case SDL_GAMEPAD_BUTTON_NORTH:
++        switch (SDL_GetGamepadButtonLabel(pad, static_cast<SDL_GamepadButton>(button))) {
++        case SDL_GAMEPAD_BUTTON_LABEL_A: return "A";
++        case SDL_GAMEPAD_BUTTON_LABEL_B: return "B";
++        case SDL_GAMEPAD_BUTTON_LABEL_X: return "X";
++        case SDL_GAMEPAD_BUTTON_LABEL_Y: return "Y";
++        case SDL_GAMEPAD_BUTTON_LABEL_CROSS: return "Cross";
++        case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: return "Circle";
++        case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: return "Square";
++        case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: return "Triangle";
++        default: return item.label;
++        }
++    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return pick({"LB", "L1", "L"});
++    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return pick({"RB", "R1", "R"});
++    case SDL_GAMEPAD_BUTTON_BACK: return pick({"View (Back)", "Create (Share)", "- (Minus)"});
++    case SDL_GAMEPAD_BUTTON_START: return pick({"Menu (Start)", "Options", "+ (Plus)"});
++    case SDL_GAMEPAD_BUTTON_GUIDE: return pick({"Xbox", "PS", "Home"});
++    case SDL_GAMEPAD_BUTTON_LEFT_STICK: return pick({"Left stick click", "L3", "Left stick click"});
++    case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return pick({"Right stick click", "R3", "Right stick click"});
++    default: return item.label;
++    }
++}
++
++void DrawSaveStates() {
++    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
++    ImGui::TextDisabled("A state keeps the whole game as it is right now, to go back to it later. States "
++                        "are kept on disk (SaveStates in the user data folder), so they are still there "
++                        "after closing the game, and only load in this same version of the game. Loading "
++                        "one counts as a cheat for achievements (Casual).");
++    ImGui::PopTextWrapPos();
++    ImGui::Separator();
++    // The slot whose Delete was pressed, waiting for the second press that confirms it.
++    static int s_confirmDelete = -1;
++    const std::time_t now = std::time(nullptr);
++    for (int slot = 0; slot < SaveStates::kSlotCount; ++slot) {
++        ImGui::PushID(slot);
++        if (ImGui::RadioButton("##current", SaveStates::CurrentSlot() == slot)) {
++            SaveStates::SetCurrentSlot(slot);
++        }
++        ImGui::SameLine();
++        const std::time_t savedAt = SaveStates::SavedAt(slot);
++        char when[32] = "empty";
++        if (savedAt != 0) {
++            std::tm local{};
++            std::tm today{};
++#if defined(_WIN32)
++            localtime_s(&local, &savedAt);
++            localtime_s(&today, &now);
++#else
++            localtime_r(&savedAt, &local);
++            localtime_r(&now, &today);
++#endif
++            const bool sameDay = local.tm_year == today.tm_year && local.tm_yday == today.tm_yday;
++            std::strftime(when, sizeof(when), sameDay ? "%H:%M:%S" : "%Y-%m-%d %H:%M", &local);
++        }
++        const std::string note = SaveStates::SlotNote(slot);
++        ImGui::Text("State %d: %s", slot + 1, when);
++        ImGui::SameLine(Px(230.0f));
++        if (ImGui::Button("Save")) {
++            SaveStates::SetCurrentSlot(slot);
++            SaveStates::RequestSave(slot);
++            s_confirmDelete = -1;
++        }
++        ImGui::SameLine();
++        ImGui::BeginDisabled(savedAt == 0 || !note.empty());
++        if (ImGui::Button("Load")) {
++            SaveStates::SetCurrentSlot(slot);
++            SaveStates::RequestLoad(slot);
++            s_confirmDelete = -1;
++        }
++        ImGui::EndDisabled();
++        ImGui::SameLine();
++        ImGui::BeginDisabled(savedAt == 0);
++        if (s_confirmDelete == slot) {
++            if (ImGui::Button("Sure? Delete")) {
++                SaveStates::DeleteSlot(slot);
++                s_confirmDelete = -1;
++            }
++            ImGui::SameLine();
++            if (ImGui::Button("Keep")) {
++                s_confirmDelete = -1;
++            }
++        } else if (ImGui::Button("Delete")) {
++            s_confirmDelete = slot;
++        }
++        ImGui::EndDisabled();
++        if (!note.empty()) {
++            ImGui::Indent();
++            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 360.0f);
++            ImGui::TextDisabled("%s: it will not load here.", note.c_str());
++            ImGui::PopTextWrapPos();
++            ImGui::Unindent();
++        }
++        ImGui::PopID();
++    }
++    const std::string message = SaveStates::LastMessage();
++    if (!message.empty()) {
++        ImGui::TextUnformatted(message.c_str());
++    }
++
++    // The keys, and the controller's combinations (the same lines the launcher's Controls tab writes).
++    const SaveStates::Controls controls = SaveStates::GetControls();
++    using SaveStates::Action;
++    ImGui::Separator();
++    ImGui::TextUnformatted("Keys");
++    ImGui::PushID("save state keys");
++    for (const Action action : {Action::Save, Action::Load, Action::Slot}) {
++        ImGui::PushID(static_cast<int>(action));
++        const std::string label = std::string(SaveStates::ActionName(action)) + " key";
++        DrawKeyBinding(label.c_str(), controls.keys[static_cast<int>(action)], RebindKind::SaveStateKey,
++                       static_cast<uint16_t>(action));
++        ImGui::PopID();
++    }
++    ImGui::PopID();
++    ImGui::Separator();
++    bool padOn = controls.padOn;
++    if (ImGui::Checkbox("Use the controller too", &padOn)) {
++        SaveStates::SetPadOn(padOn);
++    }
++    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
++    ImGui::TextDisabled("Hold the first button and press another. While it is held, the game does not "
++                        "get the controller, so those buttons do nothing else.");
++    ImGui::PopTextWrapPos();
++    if (!padOn) {
++        return;
++    }
++    const bool havePad = PADGetIndexForPort(static_cast<uint32_t>(g_controllerPort)) >= 0;
++    ImGui::Indent();
++    ImGui::BeginDisabled(!havePad);
++    for (const Action action : {Action::Hold, Action::Save, Action::Load, Action::Slot}) {
++        const std::string caption = PadButtonName(controls.buttons[static_cast<int>(action)]) +
++                                    "##savestatebutton" + std::to_string(static_cast<int>(action));
++        const std::string label = action == Action::Hold ? std::string("Button to hold")
++                                                         : std::string(SaveStates::ActionName(action)) + " (with it)";
++        if (ImGui::Button(caption.c_str(), ImVec2(Px(220.0f), 0.0f))) {
++            BeginRebind(RebindKind::SaveStateButton, static_cast<uint16_t>(action), label.c_str());
++        }
++        ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
++        ImGui::TextUnformatted(label.c_str());
++    }
++    ImGui::EndDisabled();
++    if (!havePad) {
++        ImGui::TextDisabled("Connect a controller to change its buttons.");
++    }
++    ImGui::Unindent();
++}
++
++// What the last save or load did, for a few seconds after it, with the settings closed.
++void DrawSaveStateNotice() {
++    const double when = SaveStates::LastMessageTime();
++    const double now =
++        std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++    if (g_topBarVisible || when == 0.0 || now - when > 3.0) {
++        return;
++    }
++    const std::string message = SaveStates::LastMessage();
++    const ImGuiIO& io = ImGui::GetIO();
++    ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f), ImGuiCond_Always);
++    ImGui::SetNextWindowBgAlpha(0.55f);
++    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration |
++                                         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoInputs |
++                                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav |
++                                         ImGuiWindowFlags_NoSavedSettings;
++    (void)io;
++    if (ImGui::Begin("Save state notice", nullptr, kFlags)) {
++        ImGui::TextUnformatted(message.c_str());
++    }
++    ImGui::End();
++}
++
+ void DrawFpsOverlay() {
+     AuroraPresentTiming presentTiming{};
+     aurora_get_present_timing(&presentTiming);
+@@ -2224,6 +2465,11 @@ void DrawTopBar() {
+         ImGui::EndMenu();
+     }
+ 
++    if (SaveStates::Supported() && ImGui::BeginMenu("Save states")) {
++        DrawSaveStates();
++        ImGui::EndMenu();
++    }
++
+     const ImGuiStyle& style = ImGui::GetStyle();
+     constexpr const char* kHideLabel = kAndroid ? "Hide" : "Hide (F10)";
+     const float hideWidth = ImGui::CalcTextSize(kHideLabel).x + style.FramePadding.x * 2.0f;
+@@ -2365,7 +2611,8 @@ void PersistDisplayModeIfChanged() {
+ 
+ void ApplyInputBlockState() {
+     const bool blocked = controller_mapping_wizard::IsActive() || g_rebind.active ||
+-                         g_exitPromptOpen || g_restartPromptOpen || g_topBarVisible || StartupScreenVisible();
++                         g_exitPromptOpen || g_restartPromptOpen || g_topBarVisible || StartupScreenVisible() ||
++                         SaveStates::ControllerComboHeld();
+     PADBlockInput(blocked);
+     InputBindings::SetInputBlocked(blocked);
+ }
+@@ -2460,6 +2707,18 @@ void HandleEvents(const AuroraEvent* events) noexcept {
+             CompleteRebind(IsControllerRebind(g_rebind.kind) ? PAD_NATIVE_BUTTON_DISABLED
+                                                                   : static_cast<uint32_t>(PAD_KEY_INVALID));
+         }
++        // The save states' keys (F5 saves the selected state, F7 loads it and F6 picks the next one
++        // at first; save_states.h).
++        if (!g_rebind.active && SaveStates::Supported()) {
++            const SaveStates::Controls controls = SaveStates::GetControls();
++            auto pressed = [&](SaveStates::Action action) {
++                const int32_t key = controls.keys[static_cast<int>(action)];
++                return key > 0 && key < SDL_SCANCODE_COUNT && IsToggleKey(ev->sdl, static_cast<SDL_Scancode>(key));
++            };
++            if (pressed(SaveStates::Action::Save)) SaveStates::RequestSave(SaveStates::CurrentSlot());
++            if (pressed(SaveStates::Action::Load)) SaveStates::RequestLoad(SaveStates::CurrentSlot());
++            if (pressed(SaveStates::Action::Slot)) SaveStates::NextSlot();
++        }
+         // F9 writes how the next frames are built to the log (hle/gx/gx_frame_trace.h).
+         if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F9)) {
+             GxFrameTrace::Request(3);
+@@ -2525,6 +2784,7 @@ void Draw() noexcept {
+         DrawShaderCompilationStatus();
+     }
+     DrawFpsOverlay();
++    DrawSaveStateNotice();
+     DrawTopBar();
+     UpdateControllerNavigation();
+     DrawExitPrompt();
+@@ -2538,6 +2798,7 @@ void Draw() noexcept {
+     if (TouchControls::TakeMenuRequest()) {
+         SetTopBarVisible(!g_topBarVisible);
+     }
++    SaveStates::PollController();
+     ApplyInputBlockState();
+     DrawStartupScreen();
+ }

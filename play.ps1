@@ -23,6 +23,11 @@ Need cmake "Install from https://cmake.org/download (tick Add to PATH)"
 Need ninja "Run: winget install Ninja-build.Ninja"
 Need x86_64-w64-mingw32-clang "Unzip llvm-mingw (ucrt-x86_64) and add its bin folder to PATH: https://github.com/mstorsjo/llvm-mingw/releases"
 Need python "Install Python 3 from https://www.python.org"
+python -c "import capstone" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Step "Installing the capstone Python package (first run only)"
+    python -m pip install capstone
+}
 
 Step "Checking your disc"
 if (-not (Test-Path (Join-Path $Disc "sys\main.dol"))) {

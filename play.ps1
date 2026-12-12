@@ -71,6 +71,16 @@ if (-not (Test-Path (Join-Path $Wii ".git"))) {
     }
 }
 
+# llvm-mingw has no C++/WinRT headers; music_attenuation.cpp (external-media
+# detection, Mario Kart addresses) must compile without them.
+$music = Join-Path $Wii "runtime\src\music_attenuation.cpp"
+$musicText = Get-Content $music -Raw
+if ($musicText -notmatch "RFF_HAVE_WINRT") {
+    $musicText = $musicText.Replace("#if defined(_WIN32)", "#if defined(_WIN32) && defined(RFF_HAVE_WINRT)")
+    $musicText = "#if defined(_WIN32) && __has_include(<winrt/base.h>)`n#define RFF_HAVE_WINRT 1`n#endif`n" + $musicText
+    Set-Content $music $musicText
+}
+
 Step "Exporting the native layer"
 python (Join-Path $Repo "tools\export_wiicompiled_map.py")
 python (Join-Path $Repo "tools\export_wiicompiled_layer.py") --wiicompiled $Wii --out (Join-Path $Repo "build\wiicompiled")

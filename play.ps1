@@ -101,7 +101,7 @@ if (-not (Test-Path $Translator)) {
 # Re-translate when the native layer changed (new SDK names etc.), or the
 # generated dispatch table goes stale against natives.cpp.
 $stampFile = Join-Path $Repo "build\.layer-stamp"
-$layerHash = (Get-FileHash (Join-Path $Proj "native\natives.cpp")).Hash + (Get-FileHash (Join-Path $Proj "MAP.txt")).Hash
+$layerHash = "v2" + (Get-FileHash (Join-Path $Proj "native\natives.cpp")).Hash + (Get-FileHash (Join-Path $Proj "MAP.txt")).Hash
 if ((-not (Test-Path $stampFile)) -or ((Get-Content $stampFile -Raw).Trim() -ne $layerHash)) {
     Step "Native layer changed; re-translating"
     Remove-Item -Recurse -Force (Join-Path $Wii "generated") -ErrorAction SilentlyContinue

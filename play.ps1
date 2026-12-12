@@ -63,12 +63,12 @@ if (-not (Test-Path (Join-Path $Wii ".git"))) {
 
 # Apply the WiiCompiled/Aurora patches, verifying each one. A silently
 # failed patch leaves the translator in PAL mode (guest region 0).
-$P = Join-Path $Repo "patches\wiicompiled"
+$PatchDir = Join-Path $Repo "patches\wiicompiled"
 $patchChanged = $false
 function ApplyPatch($dir, $name) {
-    git -C $dir apply --check --reverse (Join-Path $P "$name.patch") 2>$null
+    git -C $dir apply --check --reverse (Join-Path $PatchDir "$name.patch") 2>$null
     if ($LASTEXITCODE -ne 0) {
-        git -C $dir apply (Join-Path $P "$name.patch")
+        git -C $dir apply (Join-Path $PatchDir "$name.patch")
         Check "applying patch $name"
         $script:patchChanged = $true
     }

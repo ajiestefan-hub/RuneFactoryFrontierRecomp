@@ -1,0 +1,48 @@
+# Where this game keeps what WiiCompiled's native DVD and NAND looks for at Mario Kart Wii's addresses.
+#
+# Columns: 1. address in Mario Kart Wii (PAL) as MKW_GADDR() writes it; 2. address in this game
+# (Rune Factory: Frontier USA, RUFEMV revision 0), or "-" when this game has no such thing or it is
+# not proven yet; 3. what it is; 4. evidence: a function of this game that touches the address,
+# "name" (symbols.txt gives it that name), "held at 0x..." (main.dol holds the address in that
+# word), or "-" with the reason in column 3. SDK variables of one source file sit in the same
+# order in both games, so neighbour order is used where the evidence alone is ambiguous.
+#
+# covers: runtime/src/hle/storage
+
+
+# ---------------------------------------------------------------- functions
+0x8015DF1C  0x8023453C  __DVDFSInit  name
+0x80169BCC  0x8026D950  ISFS_OpenLib (unnamed in symbols.txt; same size, opens /dev/fs, sets up the ISFS heap)  0x8026D950
+0x80193040  0x8026ED40  IPCSetBufferLo  name
+0x801949B8  0x802705D0  iosCreateHeap  name
+
+# ---------------------------------------------------------------- dvdqueue.c, dvd.c (.bss)
+0x80343230  0x804E5CF0  WaitingQueue[4], the queues of command blocks by priority  __DVDClearWaitingQueue
+0x803434E0  0x804E5FA0  the command contexts of the low level (0x2B0 bytes after WaitingQueue in both)  DVDLowInit
+
+# ---------------------------------------------------------------- dvd.c (.sbss)
+0x80386664  0x805715D0  Canceling: DVDCancelAsync gives up when it is set, and sets it  DVDCancelAsync
+0x80386668  -           ResumeFromHere: not found yet in this game  -
+0x80386670  0x805715C8  PausingFlag: DVDResume clears it and restarts the drive  DVDResume
+0x8038667C  -           what DVDCancelAll waits on: not found yet in this game  -
+0x803866A0  0x805715FC  DVDInitialized: DVDInit returns at once when it is set  DVDInit
+0x803866A8  0x80571604  what __DVDPrepareReset waits on, set by its callback  __DVDPrepareReset
+0x803866F0  0x80571650  executing, the command block in progress: DVDGetDriveStatus reads its state  DVDGetDriveStatus
+
+# ---------------------------------------------------------------- dvd_low.c (.sbss)
+0x80386720  0x80571680  the context the low level uses next  DVDLowInit
+0x80386724  0x80571684  the contexts are set up (a byte)  DVDLowInit
+0x80386725  0x80571685  DVDLowInit ran (a byte)  DVDLowFinalize
+
+# ---------------------------------------------------------------- NAND, ISFS, IPC
+0x80346D20  0x80503420  the home directory NANDInit fills (the title's data folder)  NANDInit
+0x80385920  0x80570C28  __ISFS_fd, the handle of /dev/fs (starts at -1)  0x8026D950
+0x80385928  0x80570C30  __ISFS_path, "/dev/fs"  0x8026D950
+0x80386770  0x80571A58  the ISFS heap is made  0x8026D950
+0x80386774  0x80571A5C  where the ISFS heap starts  0x8026D950
+0x8038677C  0x80571A64  the low end of the IPC arena ISFS takes its heap from  0x8026D950
+0x80386780  0x80571A68  the high end of that arena  0x8026D950
+0x80386784  0x80571A6C  the handle of the ISFS heap  ISFS_Open
+0x803867EC  0x80571A74  IPCBufferLo  IPCGetBufferLo
+0x803867F0  0x80571A78  IPCBufferHi  IPCGetBufferHi
+0x80386848  0x80571AA0  NAND's state (2 once NANDInit is done)  NANDInit

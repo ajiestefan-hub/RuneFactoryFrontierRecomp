@@ -1,0 +1,16 @@
+# Game data: never commit disc dumps or extracted files.
+orig/
+*.dol
+*.rvz
+*.iso
+*.wbfs
+*.wia
+*.ciso
+*.gcm
+*.brsar
+*.dat
+UserData/
+build/
+generated/
+__pycache__/
+*.pyc

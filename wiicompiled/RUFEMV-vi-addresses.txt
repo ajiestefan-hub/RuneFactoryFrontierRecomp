@@ -1,0 +1,31 @@
+# Where this game keeps what WiiCompiled's native VI looks for at Mario Kart Wii's addresses.
+#
+# Columns: 1. address in Mario Kart Wii (PAL) as MKW_GADDR() writes it; 2. address in this game
+# (Rune Factory: Frontier USA, RUFEMV revision 0), or "-" when this game has no such thing or it is
+# not proven yet; 3. what it is; 4. evidence: a function of this game that touches the address,
+# "name" (symbols.txt gives it that name), "held at 0x..." (main.dol holds the address in that
+# word), or "-" with the reason in column 3. SDK variables of one source file sit in the same
+# order in both games, so neighbour order is used where the evidence alone is ambiguous.
+#
+# covers: runtime/src/hle/vi.cpp
+
+
+# ---------------------------------------------------------------- vi.c (.sbss)
+0x80386B38  0x805716A0  IsInitialized  VIInit
+0x80386B44  0x805716AC  the guard VIInit sets before the retrace interrupt runs  VIInit
+0x80386BA0  0x80571708  the next frame buffer the retrace interrupt hands to the hardware  0x8023D0C0
+0x80386BA8  0x80571710  the TV format  VIGetTvFormat
+0x80386BB4  0x8057171C  PostCB, the callback after each retrace  0x8023D914
+0x80386BB8  0x80571720  PreCB, the callback before each retrace  0x8023D8D0
+0x80386BC0  0x80571728  the thread queue VIWaitForRetrace sleeps on  VIWaitForRetrace
+0x80386BE4  0x8057174C  the retrace count  VIGetRetraceCount
+
+# ---------------------------------------------------------------- HorVer (.bss)
+0x80350864  0x804E6234  HorVer: the width of the picture  VIConfigure
+0x80350866  0x804E6236  HorVer: the height of the picture  VIConfigure
+0x80350872  0x804E6242  HorVer: the width of the frame buffer  VIConfigure
+0x8035087C  0x804E624C  HorVer: the height of the frame buffer  VIConfigure
+0x80350890  0x804E6260  HorVer: the frame buffer VISetNextFrameBuffer was given  VISetNextFrameBuffer
+
+# ---------------------------------------------------------------- Mario Kart Wii only
+0x80386F60  -           EGG::BaseSystem::sSystem, Mario Kart Wii's engine  -

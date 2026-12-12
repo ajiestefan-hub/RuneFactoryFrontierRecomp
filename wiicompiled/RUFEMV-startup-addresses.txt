@@ -1,0 +1,18 @@
+# Where this game keeps what WiiCompiled's native start-up code looks for at Mario Kart Wii's addresses.
+#
+# Columns: 1. address in Mario Kart Wii (PAL) as MKW_GADDR() writes it; 2. address in this game
+# (Rune Factory: Frontier USA, RUFEMV revision 0), or "-" when this game has no such thing or it is
+# not proven yet; 3. what it is; 4. evidence: a function of this game that touches the address,
+# "name" (symbols.txt gives it that name), "held at 0x..." (main.dol holds the address in that
+# word), or "-" with the reason in column 3. SDK variables of one source file sit in the same
+# order in both games, so neighbour order is used where the evidence alone is ambiguous.
+#
+# covers: runtime/src/system_bridge.cpp runtime/src/main.cpp
+
+
+# ---------------------------------------------------------------- entry and static tables
+0x800060A4  0x8000403C  __start, where the game begins: the DOL's entry point  entry point
+0x80244DE0  0x80335880  .ctors, the table of static constructors (76 entries)  0x802336AC
+0x80244EA0  0x803359C0  the end of .ctors, which is where .dtors starts  0x802336F4
+0x8088F400  -           .ctors of StaticR.rel: this game has no REL  -
+0x8088F704  -           the end of StaticR.rel's .ctors  -

@@ -1,0 +1,49 @@
+# Where this game keeps what WiiCompiled's native audio looks for at Mario Kart Wii's addresses.
+#
+# Columns: 1. address in Mario Kart Wii (PAL) as MKW_GADDR() writes it; 2. address in this game
+# (Rune Factory: Frontier USA, RUFEMV revision 0), or "-" when this game has no such thing or it is
+# not proven yet; 3. what it is; 4. evidence: a function of this game that touches the address,
+# "name" (symbols.txt gives it that name), "held at 0x..." (main.dol holds the address in that
+# word), or "-" with the reason in column 3. SDK variables of one source file sit in the same
+# order in both games, so neighbour order is used where the evidence alone is ambiguous.
+#
+# covers: runtime/src/hle/audio
+
+
+# ---------------------------------------------------------------- AXFX reverb: this game uses AXFXReverbHiExp, not StdExp
+0x8012B830  -           AXFXReverbStdExpCallback: not in this game, which links AXFXReverbHiExp (callback candidate fn_80246884, equivalence not proven)  -
+
+# ---------------------------------------------------------------- AXOut.c: the callbacks of AX's DSP task (filled by __AXOutInitDSP at 0x80244D88)
+0x80126948  0x80244D14  __AXDSPInitCallback (the task's init_cb, at 0x28)  0x80244D88
+0x80126954  0x80244D20  __AXDSPResumeCallback (res_cb, at 0x2C)  0x80244D88
+0x801269A8  0x80244D74  __AXDSPRequestCallback (done_cb, at 0x30)  0x80244D88
+0x801269B8  0x80244D84  the next function, four bytes long (req_cb, at 0x34); neither map names it  0x80244D88
+
+# ---------------------------------------------------------------- AXOut.c: the task and its microcode
+0x802F81A0  0x804EA460  AX's DSP task  0x80244D88
+0x8027F820  0x8038A500  AX's microcode, which the task loads into the DSP's IRAM  0x80244D88
+0x802F8200  0x804EA4C0  the DRAM the task sends the DSP (0x60 bytes after the task)  0x80244D88
+0x80385800  0x80570B70  the DSP's start address for the microcode  0x80244D88
+0x80385802  0x80570B72  the DSP's resume address  0x80244D88
+0x80385804  0x80570B74  the microcode's length  0x80244D88
+0x80386524  0x8057187C  a flag __AXOutInitDSP clears before it adds the task  0x80244D88
+0x80386528  0x80571880  set by __AXDSPInitCallback once the DSP runs AX; __AXOutInitDSP waits on it  0x80244D14
+
+# ---------------------------------------------------------------- ai.c (.sbss)
+0x80386448  0x805717A0  the flag AIInit sets  AIInit
+0x8038644C  0x805717A4  whether the DMA callback is running  __AIDHandler
+0x8038647C  0x805717D4  whether the DMA callback runs on its own stack  __AICallbackStackSwitch
+0x80386480  0x805717D8  the DMA callback  __AIDHandler
+
+# ---------------------------------------------------------------- dsp.c, dsp_task.c (.sbss)
+0x80386608  0x80571930  the flag DSPInit sets  DSPCheckInit
+0x80386610  0x80571938  whether DSPAssertTask has a task waiting  DSPAssertTask
+0x80386614  0x8057193C  the task DSPAssertTask asked for  DSPAssertTask
+0x80386618  0x80571940  the next word, which DSPInit clears  DSPInit
+0x8038661C  0x80571944  __DSP_curr_task  DSPInit
+0x80386620  0x80571948  __DSP_first_task  DSPAddTask
+0x80386624  0x8057194C  the task that runs  DSPAssertTask
+
+# ---------------------------------------------------------------- AXFXReverbStdExp (.sdata2): not in this game, see above
+0x80388588  -           1.0 of the StdExp reverb; this game's HiExp pair sits at 0x80576BC8/0x80576BCC, equivalence not proven  -
+0x8038858C  -           0.6 of the StdExp reverb; see above  -

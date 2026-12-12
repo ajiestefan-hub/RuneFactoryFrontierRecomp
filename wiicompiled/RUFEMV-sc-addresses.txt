@@ -1,0 +1,16 @@
+# Where this game keeps what WiiCompiled's native SC (the console's settings) looks for at Mario Kart Wii's addresses.
+#
+# Columns: 1. address in Mario Kart Wii (PAL) as MKW_GADDR() writes it; 2. address in this game
+# (Rune Factory: Frontier USA, RUFEMV revision 0), or "-" when this game has no such thing or it is
+# not proven yet; 3. what it is; 4. evidence: a function of this game that touches the address,
+# "name" (symbols.txt gives it that name), "held at 0x..." (main.dol holds the address in that
+# word), or "-" with the reason in column 3. SDK variables of one source file sit in the same
+# order in both games, so neighbour order is used where the evidence alone is ambiguous.
+#
+# covers: runtime/src/hle/sc.cpp
+
+
+# ---------------------------------------------------------------- tables (.rodata)
+0x8029CEB0  0x8038F940  the table of AREA names: JPN, USA, EUR... (five bytes each)  0x80275594
+0x8029CEF8  0x8038F988  the table of GAME names: JP, US, EU... (four bytes each; 0x48 after the first in both)  0x80275618
+0x803869E0  -           the buffer of SCGetProductCode: that function is not in this binary  -

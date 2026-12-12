@@ -105,7 +105,9 @@ $layerHash = (Get-FileHash (Join-Path $Proj "native\natives.cpp")).Hash + (Get-F
 if ((-not (Test-Path $stampFile)) -or ((Get-Content $stampFile -Raw).Trim() -ne $layerHash)) {
     Step "Native layer changed; re-translating"
     Remove-Item -Recurse -Force (Join-Path $Wii "generated") -ErrorAction SilentlyContinue
-    Remove-Item -Force $Exe -ErrorAction SilentlyContinue
+    # Header dependencies on guest_abi/*.inc are not tracked reliably;
+    # a stale object keeps the old address table. Rebuild clean.
+    Remove-Item -Recurse -Force (Join-Path $Wii "native-build") -ErrorAction SilentlyContinue
 }
 if (-not (Test-Path (Join-Path $Wii "generated\build_shards\shards.cmake"))) {
     Step "Translating the game code (first run only, about a minute)"

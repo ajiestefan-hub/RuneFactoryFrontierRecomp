@@ -59,16 +59,35 @@ if (-not (Test-Path (Join-Path $Wii ".git"))) {
     git clone https://github.com/patchzyy/wiicompiled $Wii
     git -C $Wii checkout 46a53da
     git -C $Wii submodule update --init --recursive
-    $P = Join-Path $Repo "patches\wiicompiled"
-    foreach ($p in "skip-calls-outside-ram","foreign-game-addresses","foreign-game-translator") {
-        git -C $Wii apply (Join-Path $P "$p.patch")
+}
+
+# Apply the WiiCompiled/Aurora patches, verifying each one. A silently
+# failed patch leaves the translator in PAL mode (guest region 0).
+$P = Join-Path $Repo "patches\wiicompiled"
+$patchChanged = $false
+function ApplyPatch($dir, $name) {
+    git -C $dir apply --check --reverse (Join-Path $P "$name.patch") 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        git -C $dir apply (Join-Path $P "$name.patch")
+        Check "applying patch $name"
+        $script:patchChanged = $true
     }
-    foreach ($p in "aurora-storage-buffer","aurora-overrun-layout","aurora-interpolation-30fps",
-                   "aurora-wide-picture","aurora-thread-load","aurora-readback-wait",
-                   "aurora-fifo-batches","aurora-interpolation-shared-camera",
-                   "aurora-unplaced-controllers") {
-        git -C (Join-Path $Wii "aurora-main") apply (Join-Path $P "$p.patch")
-    }
+}
+foreach ($p in "skip-calls-outside-ram","foreign-game-addresses","foreign-game-translator") {
+    ApplyPatch $Wii $p
+}
+foreach ($p in "aurora-storage-buffer","aurora-overrun-layout","aurora-interpolation-30fps",
+               "aurora-wide-picture","aurora-thread-load","aurora-readback-wait",
+               "aurora-fifo-batches","aurora-interpolation-shared-camera",
+               "aurora-unplaced-controllers") {
+    ApplyPatch (Join-Path $Wii "aurora-main") $p
+}
+if ($patchChanged) {
+    Step "Patches applied; clearing translator and build outputs"
+    Remove-Item -Recurse -Force (Join-Path $Wii "translator\src\Translator.Cli\bin") -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force (Join-Path $Wii "generated") -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force (Join-Path $Wii "native-build") -ErrorAction SilentlyContinue
+    Remove-Item -Force (Join-Path $Repo "build\.layer-stamp") -ErrorAction SilentlyContinue
 }
 
 # llvm-mingw has no C++/WinRT headers; music_attenuation.cpp (external-media

@@ -1,0 +1,12 @@
+diff --git a/runtime/src/system_bridge.cpp b/runtime/src/system_bridge.cpp
+--- a/runtime/src/system_bridge.cpp
++++ b/runtime/src/system_bridge.cpp
+@@ -352,7 +352,7 @@
+                                   << " pad=0x" << std::hex << ReadGuest32NoThrow(0x803BFF30u).value_or(0xFFFFFFFFu) << "/" << ReadGuest32NoThrow(0x803BFF40u).value_or(0xFFFFFFFFu) << std::dec
+                                   << " sm=" << ReadGuest32NoThrow(0x80571110u).value_or(0xFFFFFFFFu)
+                                   << "/" << ReadGuest32NoThrow(0x805706E0u).value_or(0xFFFFFFFFu)
+-                                  << " bits=0x" << std::hex << ReadGuest32NoThrow(0x803BE2ACu).value_or(0xFFFFFFFFu) << std::dec
++                                  << " bits=0x" << std::hex << ReadGuest32NoThrow(0x803BE2ACu).value_or(0xFFFFFFFFu) << std::dec << " snd=" << ReadGuest32NoThrow(0x803C8128u).value_or(0xFFFFFFFFu)
+                                   << " scene=0x" << std::hex << ReadGuest32NoThrow(0x803C62F0u).value_or(0xFFFFFFFFu)
+                                   << " s0=0x" << ReadGuest32NoThrow(ReadGuest32NoThrow(0x803C62F0u).value_or(0)).value_or(0xFFFFFFFFu)
+                                   << " s4=0x" << ReadGuest32NoThrow(ReadGuest32NoThrow(0x803C62F0u).value_or(0) + 4).value_or(0xFFFFFFFFu)

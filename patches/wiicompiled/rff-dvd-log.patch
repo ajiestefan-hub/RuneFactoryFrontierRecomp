@@ -1,0 +1,11 @@
+diff --git a/runtime/src/hle/storage/dvd.cpp b/runtime/src/hle/storage/dvd.cpp
+--- a/runtime/src/hle/storage/dvd.cpp
++++ b/runtime/src/hle/storage/dvd.cpp
+@@ -963,6 +963,7 @@
+                                                    int32_t prio)
+ {
+     const int32_t bytesRead = DVDReadPrio_8015E834(fileInfoPtr, bufferPtr, length, offset, prio);
++    std::cerr << "[dvd] ReadAsyncPrio len=" << length << " off=" << offset << " -> " << bytesRead << "\n";
+ 
+     InvokeDvdCallback(callbackPtr, bytesRead, fileInfoPtr);
+     CompleteDvdCancelState();

@@ -1,0 +1,11 @@
+diff --git a/runtime/src/system_bridge.cpp b/runtime/src/system_bridge.cpp
+--- a/runtime/src/system_bridge.cpp
++++ b/runtime/src/system_bridge.cpp
+@@ -344,6 +344,7 @@
+                     if (cpu != nullptr) {
+                         std::cerr << "[hang-watch] snapshot after " << seconds << " s ("
+                                   << updates << " window updates); VI: " << VI_HLE_DescribeState()
++                                  << "; state=" << ReadGuest32NoThrow(0x803AF118u).value_or(0xFFFFFFFFu)
+                                   << "; the last guest context that ran:" << std::endl;
+                         SystemBridge::DumpCpuState(std::cerr, cpu);
+                         std::cerr.flush();

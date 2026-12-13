@@ -1,0 +1,48 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -205,4 +205,4 @@
+     try {
+-        uint8_t* dst = Memory::GetPointer(buf, 0x5C);
+-        std::memset(dst, 0, 0x5C);
++        uint8_t* dst = Memory::GetPointer(buf, 0x84);
++        std::memset(dst, 0, 0x84);
+         const auto put32 = [&](uint32_t off, uint32_t v) {
+@@ -212,2 +212,24 @@
+         put32(0, hold); put32(4, trig); put32(8, release);
++        // Classic Controller extension (Frontier requires Nunchuk/Classic).
++        if (chan == 0) {
++            dst[0x5C] = 2; dst[0x5D] = 0;
++            uint32_t chold = 0;
++            if (hold & 0x0008) chold |= 0x0010;
++            if (hold & 0x0004) chold |= 0x0040;
++            if (hold & 0x0002) chold |= 0x0008;
++            if (hold & 0x0001) chold |= 0x0020;
++            if (hold & 0x0010) chold |= 0x1000;
++            if (hold & 0x1000) chold |= 0x0400;
++            if (hold & 0x0100) chold |= 0x0002;
++            if (hold & 0x0200) chold |= 0x8000;
++            if (hold & 0x0400) chold |= 0x4000;
++            if (hold & 0x0800) chold |= 0x0001;
++            static uint32_t prevClassic = 0;
++            put32(0x60, chold);
++            put32(0x64, chold & ~prevClassic);
++            put32(0x68, prevClassic & ~chold);
++            prevClassic = chold;
++        } else {
++            dst[0x5D] = 0xFF;
++        }
+     } catch (const Memory::AccessViolation&) { return 0; }
+@@ -225,3 +247,3 @@
+             uint8_t* dst = Memory::GetPointer(typePtr, 4);
+-            dst[0] = dst[1] = dst[2] = dst[3] = 0;
++            dst[0] = dst[1] = dst[2] = 0; dst[3] = 2;
+         } catch (const Memory::AccessViolation&) { return -1; }
+diff --git a/runtime/src/system_bridge.cpp b/runtime/src/system_bridge.cpp
+--- a/runtime/src/system_bridge.cpp
++++ b/runtime/src/system_bridge.cpp
+@@ -361,2 +361,4 @@
+                                   << " loader=" << ReadGuest32NoThrow(0x805706D0u).value_or(0xFFFFFFFFu)
++                                  << " savest=" << ReadGuest32NoThrow(0x805709E4u).value_or(0xFFFFFFFFu)
++                                  << " saveF8=" << ReadGuest32NoThrow(0x805713F8u).value_or(0xFFFFFFFFu)
+                                   << " objst=" << (ReadGuest32NoThrow(0x8057110Cu).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x8057110Cu).value_or(0) + 0x174u).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu) << std::dec

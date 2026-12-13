@@ -1,0 +1,22 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -5,2 +5,3 @@
+ #include "motion_trick.h"
++#include "guest_abi/dispatch.h"
+ 
+@@ -256,3 +257,12 @@
+ // scheduled; skip the wait so the scene can proceed (audio fixed later).
+-extern "C" void AXDrainWait_801e5c20() {}
+-PPC_NATIVE_OVERRIDE_VOID(801E5C20, AXDrainWait_801e5c20, (), ());
++extern "C" void AXDrainWait_801e5c20(CpuContext* ctx)
++{
++    // One drain iteration, then return instead of busy-waiting.
++    CpuContext saved = *ctx;
++    ctx->gpr[3] = 1;
++    InvokeIndirectCpu(0x80050C04u, ctx);
++    *ctx = saved;
++    InvokeIndirectCpu(0x801E5998u, ctx);
++    *ctx = saved;
++}
++PPC_NATIVE_OVERRIDE_VOID(801E5C20, AXDrainWait_801e5c20, (CpuContext* ctx), (ctx));

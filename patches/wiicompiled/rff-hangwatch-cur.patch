@@ -1,0 +1,14 @@
+diff --git a/runtime/src/system_bridge.cpp b/runtime/src/system_bridge.cpp
+--- a/runtime/src/system_bridge.cpp
++++ b/runtime/src/system_bridge.cpp
+@@ -353,6 +353,10 @@
+                                   << " dis=" << ReadGuest32NoThrow(0x80571508u).value_or(0xFFFFFFFFu)
+                                   << " pend=0x" << std::hex << ReadGuest32NoThrow(0x80571510u).value_or(0xFFFFFFFFu) << std::dec
+                                   << " snd=" << ReadGuest32NoThrow(0x803C8128u).value_or(0xFFFFFFFFu)
++                                  << " cur=0x" << std::hex << ReadGuest32NoThrow(0x800000D4u).value_or(0xFFFFFFFFu)
++                                  << " run=0x" << ReadGuest32NoThrow(0x800000E4u).value_or(0xFFFFFFFFu)
++                                  << " rq5=0x" << ReadGuest32NoThrow(0x804E0598u).value_or(0xFFFFFFFFu)
++                                  << " lst=0x" << ReadGuest32NoThrow(0x803C80D8u).value_or(0xFFFFFFFFu) << std::dec
+                                   << "; the last guest context that ran:" << std::endl;
+                         SystemBridge::DumpCpuState(std::cerr, cpu);
+                         std::cerr.flush();

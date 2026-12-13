@@ -1,0 +1,44 @@
+diff --git a/runtime/src/hle/os/os_thread.cpp b/runtime/src/hle/os/os_thread.cpp
+--- a/runtime/src/hle/os/os_thread.cpp
++++ b/runtime/src/hle/os/os_thread.cpp
+@@ -11,6 +11,7 @@
+ #include "fiber_manager.h"
+ #include "runtime_log.h"
+ #include "os_internal.h"
++#include "guest_abi/guest_region.h"
+ 
+ namespace OsHleInternal {
+ void RemoveThreadFromList(uint32_t threadPtr)
+@@ -618,7 +619,31 @@
+         cpu->gpr[3] = 0;
+         return;
+     }
+-    
++
++    // Frontier: scheduler return path is broken (main thread never
++    // registered as fiber), so run the sound-archive loader inline.
++    if (GuestRegion::IsForeignGame() && Fiber::GuestFiberManager::IsInitialized()) {
++        if (auto* gf = Fiber::GuestFiberManager::GetFiber(threadPtr);
++            gf && gf->entryPoint == 0x8004F07Cu && !gf->terminated) {
++            RT_LOG(RT_TAG_OS) << "[rff] running sound loader inline" << std::endl;
++            const CpuContext saved = *cpu;
++            cpu->gpr[1] = ::Memory::Read32(threadPtr + 0x04u);
++            cpu->gpr[2] = ::Memory::Read32(threadPtr + 0x08u);
++            cpu->gpr[13] = ::Memory::Read32(threadPtr + 0x34u);
++            cpu->lr = ::Memory::Read32(threadPtr + 0x84u);
++            cpu->gpr[3] = gf->entryArg;
++            cpu->pc = cpu->srr0 = gf->entryPoint;
++            { CpuContextScope scope(cpu); InvokeIndirectCpu(gf->entryPoint, cpu); }
++            *cpu = saved;
++            gf->terminated = true;
++            ::Memory::Write16(threadPtr + 0x2C8u, 0);
++            ::Memory::Write32(threadPtr + 0x2CCu, 0);
++            RT_LOG(RT_TAG_OS) << "[rff] sound loader inline done" << std::endl;
++            cpu->gpr[3] = 1;
++            return;
++        }
++    }
++
+     const int32_t irqState = OS__DisableInterrupts_801a65ac();
+     
+     try {

@@ -1,0 +1,14 @@
+diff --git a/runtime/src/system_bridge.cpp b/runtime/src/system_bridge.cpp
+--- a/runtime/src/system_bridge.cpp
++++ b/runtime/src/system_bridge.cpp
+@@ -370,2 +370,10 @@
+                                   << " lq=0x" << ReadGuest32NoThrow(0x803C8664u).value_or(0xFFFFFFFFu) << std::dec
++                                  << " b1=0x" << std::hex << (ReadGuest32NoThrow(0x803D2A4Cu).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x803D2A4Cu).value_or(0) + 8u).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu)
++                                  << " b2=0x" << (ReadGuest32NoThrow(0x803D2A44u).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x803D2A44u).value_or(0) + 0x58u).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu)
++                                  << " b3=0x" << (ReadGuest32NoThrow(0x803D2A38u).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x803D2A38u).value_or(0) + 0x6E0u).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu)
++                                  << "/0x" << (ReadGuest32NoThrow(0x803D2A38u).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x803D2A38u).value_or(0) + 0x71Cu).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu)
++                                  << "/0x" << (ReadGuest32NoThrow(0x803D2A38u).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x803D2A38u).value_or(0) + 0x758u).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu)
++                                  << "/0x" << (ReadGuest32NoThrow(0x803D2A38u).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x803D2A38u).value_or(0) + 0x794u).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu)
++                                  << " b6=0x" << (ReadGuest32NoThrow(0x803D2A3Cu).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x803D2A3Cu).value_or(0) + 0x490u).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu)
++                                  << " b7=0x" << (ReadGuest32NoThrow(0x803D2A00u).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x803D2A00u).value_or(0) + 0x84u).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu) << std::dec
+                                   << "; the last guest context that ran:" << std::endl;

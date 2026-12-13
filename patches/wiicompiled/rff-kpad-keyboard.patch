@@ -1,0 +1,34 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -12,6 +12,7 @@
+ #include <cstring>
+ 
+ #include <SDL3/SDL_gamepad.h>
++#include <SDL3/SDL_keyboard.h>
+ #include <dolphin/pad.h>
+ 
+ namespace {
+@@ -177,6 +178,22 @@
+     if (st.button & PAD_BUTTON_RIGHT) hold |= 0x0200;
+     if (st.button & PAD_BUTTON_DOWN) hold |= 0x0400;
+     if (st.button & PAD_BUTTON_UP) hold |= 0x0800;
++    // Keyboard fallback: generic Bluetooth pads may not map as SDL gamepads.
++    if (chan == 0) {
++        const bool* keys = SDL_GetKeyboardState(nullptr);
++        if (keys) {
++            if (keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_X]) hold |= 0x0008;
++            if (keys[SDL_SCANCODE_BACKSPACE] || keys[SDL_SCANCODE_Z]) hold |= 0x0004;
++            if (keys[SDL_SCANCODE_1]) hold |= 0x0002;
++            if (keys[SDL_SCANCODE_2]) hold |= 0x0001;
++            if (keys[SDL_SCANCODE_MINUS]) hold |= 0x0010;
++            if (keys[SDL_SCANCODE_EQUALS]) hold |= 0x1000;
++            if (keys[SDL_SCANCODE_LEFT]) hold |= 0x0100;
++            if (keys[SDL_SCANCODE_RIGHT]) hold |= 0x0200;
++            if (keys[SDL_SCANCODE_DOWN]) hold |= 0x0400;
++            if (keys[SDL_SCANCODE_UP]) hold |= 0x0800;
++        }
++    }
+     static uint32_t prevHold[4]{};
+     if (hold != 0) std::fprintf(stderr, "[kpad] chan=%d hold=0x%04X\n", chan, hold);
+     const int32_t idx = chan >= 0 && chan < 4 ? chan : 0;

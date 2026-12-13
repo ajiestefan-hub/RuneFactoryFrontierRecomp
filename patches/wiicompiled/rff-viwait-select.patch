@@ -1,12 +1,10 @@
 diff --git a/runtime/src/hle/vi.cpp b/runtime/src/hle/vi.cpp
 --- a/runtime/src/hle/vi.cpp
 +++ b/runtime/src/hle/vi.cpp
-@@ -1290,6 +1290,15 @@
+@@ -1291,6 +1291,12 @@
                  std::lock_guard<std::mutex> lock(g_viMutex);
                  if (g_vi.retraceCount != retraceCount) break;
              }
-+            // Yield to other guest threads (e.g. the sound-archive
-+            // loader) while waiting for retrace.
 +            {
 +                const uint32_t saved = cpu->gpr[3];
 +                cpu->gpr[3] = 1;

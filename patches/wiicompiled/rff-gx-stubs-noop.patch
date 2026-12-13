@@ -1,5 +1,4 @@
 diff --git a/runtime/src/hle/gx/gx_fatal_stubs.cpp b/runtime/src/hle/gx/gx_fatal_stubs.cpp
-index 0baaa0f..ebc60df 100644
 --- a/runtime/src/hle/gx/gx_fatal_stubs.cpp
 +++ b/runtime/src/hle/gx/gx_fatal_stubs.cpp
 @@ -3,7 +3,7 @@
@@ -11,7 +10,7 @@ index 0baaa0f..ebc60df 100644
      const char* symbol = name ? name : "<unknown GX symbol>";
      RT_LOGF(RT_TAG_GX,
              "unimplemented GX entry point: %s at guest address 0x%08X.\n"
-@@ -12,13 +12,6 @@ namespace {
+@@ -12,13 +12,6 @@
              "[gx] runtime/src/hle/gx/ and remove the stub from gx_fatal_stubs.cpp.\n",
              symbol, addr);
      std::fflush(stderr);
@@ -25,23 +24,3 @@ index 0baaa0f..ebc60df 100644
  }
  } // namespace
  
-@@ -176,7 +169,11 @@ GX_FATAL_STUB(801724f8, "GX__InitFogAdjTable_801724f8") PPC_NATIVE_OVERRIDE_VOID
- GX_FATAL_STUB(80172fd8, "__GX__SetProjection_80172fd8") PPC_NATIVE_OVERRIDE_VOID(80172fd8, gx_stub_80172fd8, (CpuContext* ctx), (ctx));
- GX_FATAL_STUB(801732e8, "__GX__SetViewport_801732e8") PPC_NATIVE_OVERRIDE_VOID(801732e8, gx_stub_801732e8, (CpuContext* ctx), (ctx));
- GX_FATAL_STUB(80173544, "__GX__SetMatrixIndex_80173544") PPC_NATIVE_OVERRIDE_VOID(80173544, gx_stub_80173544, (CpuContext* ctx), (ctx));
--GX_FATAL_STUB(801735cc, "GX__SetGPMetric_801735cc") PPC_NATIVE_OVERRIDE_VOID(801735cc, gx_stub_801735cc, (CpuContext* ctx), (ctx));
-+// The GPU's performance counters. A PC has none behind them: choosing what they count and clearing them
-+// does nothing, and the game's own GXReadGPMetric reads zeros. Harvest Moon: Animal Parade sets and
-+// clears them every frame for its debug meter.
-+extern "C" void GX__SetGPMetric_801735cc(CpuContext* ctx) { (void)ctx; }
-+PPC_NATIVE_OVERRIDE_VOID(801735cc, GX__SetGPMetric_801735cc, (CpuContext* ctx), (ctx));
- GX_FATAL_STUB(801736f4, "GX__SetGPMetric_switch_801736f4") PPC_NATIVE_OVERRIDE_VOID(801736f4, gx_stub_801736f4, (CpuContext* ctx), (ctx));
- GX_FATAL_STUB(801736f8, "GX__SetGPMetric_caseD_0_801736f8") PPC_NATIVE_OVERRIDE_VOID(801736f8, gx_stub_801736f8, (CpuContext* ctx), (ctx));
- GX_FATAL_STUB(80173718, "GX__SetGPMetric_caseD_1_80173718") PPC_NATIVE_OVERRIDE_VOID(80173718, gx_stub_80173718, (CpuContext* ctx), (ctx));
-@@ -238,4 +235,5 @@ GX_FATAL_STUB(80173dc0, "GX__SetGPMetric_caseD_12_80173dc0") PPC_NATIVE_OVERRIDE
- GX_FATAL_STUB(80173dd0, "GX__SetGPMetric_caseD_13_80173dd0") PPC_NATIVE_OVERRIDE_VOID(80173dd0, gx_stub_80173dd0, (CpuContext* ctx), (ctx));
- GX_FATAL_STUB(80173de0, "GX__SetGPMetric_caseD_14_80173de0") PPC_NATIVE_OVERRIDE_VOID(80173de0, gx_stub_80173de0, (CpuContext* ctx), (ctx));
- GX_FATAL_STUB(80173dec, "GX__SetGPMetric_caseD_16_80173dec") PPC_NATIVE_OVERRIDE_VOID(80173dec, gx_stub_80173dec, (CpuContext* ctx), (ctx));
--GX_FATAL_STUB(80173df8, "GX__ClearGPMetric_80173df8") PPC_NATIVE_OVERRIDE_VOID(80173df8, gx_stub_80173df8, (CpuContext* ctx), (ctx));
-+extern "C" void GX__ClearGPMetric_80173df8(CpuContext* ctx) { (void)ctx; }
-+PPC_NATIVE_OVERRIDE_VOID(80173df8, GX__ClearGPMetric_80173df8, (CpuContext* ctx), (ctx));

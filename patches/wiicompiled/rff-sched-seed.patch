@@ -1,0 +1,24 @@
+diff --git a/runtime/src/hle/os/os_scheduler.cpp b/runtime/src/hle/os/os_scheduler.cpp
+--- a/runtime/src/hle/os/os_scheduler.cpp
++++ b/runtime/src/hle/os/os_scheduler.cpp
+@@ -144,9 +144,17 @@
+         return;
+     }
+ 
+-    // Get current context
+-    const uint32_t currentContext = ::Memory::Read32(kOSCurrentContextAddr);
+-    const uint32_t runningContext = ::Memory::Read32(kOSRunningContextAddr);
++    // Get current context. Frontier reaches here with both zero (its boot
++    // path never seeded them), which made every yield a no-op and starved
++    // the sound loader thread; seed the default thread context.
++    uint32_t currentContext = ::Memory::Read32(kOSCurrentContextAddr);
++    uint32_t runningContext = ::Memory::Read32(kOSRunningContextAddr);
++    if (currentContext == 0 && runningContext == 0) {
++        currentContext = kDefaultThreadContextAddr;
++        runningContext = kDefaultThreadContextAddr;
++        ::Memory::Write32(kOSCurrentContextAddr, currentContext);
++        ::Memory::Write32(kOSRunningContextAddr, runningContext);
++    }
+     
+     // Early exit if no thread system is initialized yet
+         // (both current and running contexts are 0)

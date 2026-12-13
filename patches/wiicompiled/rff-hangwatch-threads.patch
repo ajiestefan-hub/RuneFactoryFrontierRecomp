@@ -1,0 +1,55 @@
+diff --git a/runtime/include/guest_abi/hang_watch.h b/runtime/include/guest_abi/hang_watch.h
+--- a/runtime/include/guest_abi/hang_watch.h
++++ b/runtime/include/guest_abi/hang_watch.h
+@@ -7,12 +7,20 @@
+ 
+ #include <atomic>
+ #include <cstdint>
++#include <map>
++#include <mutex>
++#include <thread>
+ 
+ struct CpuContext;
+ 
+ namespace HangWatch {
+ 
+ inline std::atomic<CpuContext*> g_lastGuestCpuContext{nullptr};
++
++struct ThreadSnapshot { uint32_t pc = 0; uint32_t lr = 0; uint32_t sp = 0; uint64_t seq = 0; };
++inline std::mutex g_threadMutex;
++inline std::map<std::thread::id, ThreadSnapshot> g_threads;
++inline std::atomic<uint64_t> g_threadSeq{0};
+ inline std::atomic<uint64_t> g_windowUpdates{0};
+ 
+ } // namespace HangWatch
+diff --git a/runtime/include/guest_abi/cpu_context.h b/runtime/include/guest_abi/cpu_context.h
+--- a/runtime/include/guest_abi/cpu_context.h
++++ b/runtime/include/guest_abi/cpu_context.h
+@@ -58,6 +58,9 @@
+         g_currentCpuContext = ctx;
+         if (ctx != nullptr) {
+             HangWatch::g_lastGuestCpuContext.store(ctx, std::memory_order_relaxed);
++            std::lock_guard<std::mutex> lock(HangWatch::g_threadMutex);
++            HangWatch::g_threads[std::this_thread::get_id()] =
++                {ctx->pc, ctx->lr, ctx->gpr[1], HangWatch::g_threadSeq.fetch_add(1)};
+         }
+ 
+         savedMxcsr_ = MkwGetHostFpControl();
+diff --git a/runtime/src/system_bridge.cpp b/runtime/src/system_bridge.cpp
+--- a/runtime/src/system_bridge.cpp
++++ b/runtime/src/system_bridge.cpp
+@@ -368,6 +368,14 @@
+                       << " s (" << updates << " window updates); VI: " << VI_HLE_DescribeState()
+                       << "; the last guest context that ran:" << std::endl;
+             SystemBridge::DumpCpuState(std::cerr, cpu);
++            {
++                std::lock_guard<std::mutex> lock(HangWatch::g_threadMutex);
++                for (const auto& [id, snap] : HangWatch::g_threads) {
++                    std::cerr << "[hang-watch] thread pc=0x" << std::hex << snap.pc
++                              << " lr=0x" << snap.lr << " sp=0x" << snap.sp << std::dec
++                              << " seq=" << snap.seq << std::endl;
++                }
++            }
+             std::cerr.flush();
+             ++reports;
+         }

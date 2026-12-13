@@ -1,0 +1,40 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -5,2 +5,3 @@
+ #include "motion_trick.h"
++#include "guest_abi/dispatch.h"
+ 
+@@ -12,2 +13,4 @@
+ #include <cstring>
++#include <thread>
++#include <chrono>
+ 
+@@ -253,2 +256,27 @@
+ PPC_NATIVE_OVERRIDE(801C0990, WPADProbe_801c0990, int32_t, (int32_t chan, uint32_t typePtr), (chan, typePtr));
++
++// Frontier: NW4R sound task drain busy-waits for a thread that never gets
++// scheduled; skip the wait so the scene can proceed (audio fixed later).
++extern "C" void AXDrainWait_801e5c20(CpuContext* ctx)
++{
++    // Original drain loop, bounded, with host sleep so async loads finish.
++    for (int i = 0; i < 100000; ++i) {
++        CpuContext saved = *ctx;
++        ctx->gpr[3] = 1;
++        InvokeIndirectCpu(0x80050C04u, ctx);
++        *ctx = saved;
++        InvokeIndirectCpu(0x801E5998u, ctx);
++        *ctx = saved;
++        ctx->gpr[3] = 1;
++        InvokeIndirectCpu(0x80050C04u, ctx);
++        *ctx = saved;
++        InvokeIndirectCpu(0x801E5D2Cu, ctx);
++        const uint32_t pending = ctx->gpr[3];
++        *ctx = saved;
++        if (pending == 0) return;
++        if (i % 100 == 99)
++            std::this_thread::sleep_for(std::chrono::milliseconds(1));
++    }
++    std::fprintf(stderr, "[rff] drain timeout\n");
++}
++PPC_NATIVE_OVERRIDE_VOID(801E5C20, AXDrainWait_801e5c20, (CpuContext* ctx), (ctx));

@@ -219,10 +219,10 @@ def address_lines(natives: list[NativePlacement], placements: list[Placement]) -
 # (0x80251498) when the boot info has none; Mario Kart Wii's 0x80399180 is the same thing there. The
 # setting.txt defaults are those of a console of the United States.
 FACTS = (
-    "    {\"RUFEMV\", 'E', 0x52554645u /* RUFE */, 0u /* NTSC */, 0x80577D40u, "
+    "    {\"RUFEMV\", 'E', 0x52554645u /* RUFE */, 0u /* NTSC */, 0x80589D40u, "
     '"USA", "RVL-001(USA)", "LU", "NTSC", "US"},'
 )
-ARENA_LO = 0x80577D40  # end of the DOL image (BSS end), fallback arena start
+ARENA_LO = 0x80589D40  # OSInit fallback, after stack and GX FIFO
 
 # The IOS the game boots under. Its disc's TMD names IOS53 (system title 00000001-00000035), and OSInit
 # stops with ERROR #002 unless the IOS in low memory (0x80003140) has that number. The version is

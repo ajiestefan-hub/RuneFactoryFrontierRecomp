@@ -1,0 +1,12 @@
+diff --git a/runtime/src/system_bridge.cpp b/runtime/src/system_bridge.cpp
+--- a/runtime/src/system_bridge.cpp
++++ b/runtime/src/system_bridge.cpp
+@@ -346,6 +346,8 @@
+                                   << updates << " window updates); VI: " << VI_HLE_DescribeState()
+                                   << "; state=" << ReadGuest32NoThrow(0x803AF118u).value_or(0xFFFFFFFFu)
+                                   << " loadq=0x" << std::hex << ReadGuest32NoThrow(0x803A4BACu).value_or(0xFFFFFFFFu) << std::dec
++                                  << " gate=" << ReadGuest32NoThrow(0x80571270u).value_or(0xFFFFFFFFu)
++                                  << " dvdscene=" << ReadGuest32NoThrow(0x80570FC4u).value_or(0xFFFFFFFFu)
+                                   << "; the last guest context that ran:" << std::endl;
+                         SystemBridge::DumpCpuState(std::cerr, cpu);
+                         std::cerr.flush();

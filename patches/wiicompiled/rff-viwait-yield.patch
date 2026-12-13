@@ -1,0 +1,14 @@
+diff --git a/runtime/src/hle/vi.cpp b/runtime/src/hle/vi.cpp
+--- a/runtime/src/hle/vi.cpp
++++ b/runtime/src/hle/vi.cpp
+@@ -1290,8 +1290,8 @@
+                 std::lock_guard<std::mutex> lock(g_viMutex);
+                 if (g_vi.retraceCount != retraceCount) break;
+             }
+-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+-            continue;
++            // Sleep on the retrace queue so other guest threads (e.g. the
++            // sound-archive loader) get scheduled while we wait.
+             cpu->gpr[3] = kViRetraceQueueAddr;
+             OSSleepThread_HLE_801aa9b8(cpu);
+ 

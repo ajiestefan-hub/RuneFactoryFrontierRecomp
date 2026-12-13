@@ -1,0 +1,24 @@
+diff --git a/runtime/include/guest_abi/hang_watch.h b/runtime/include/guest_abi/hang_watch.h
+--- a/runtime/include/guest_abi/hang_watch.h
++++ b/runtime/include/guest_abi/hang_watch.h
+@@ -19,7 +19,7 @@
+ 
+ struct ThreadSnapshot { uint32_t pc = 0; uint32_t lr = 0; uint32_t sp = 0; uint64_t seq = 0; };
+ inline std::mutex g_threadMutex;
+-inline std::map<std::thread::id, ThreadSnapshot> g_threads;
++inline std::map<const void*, ThreadSnapshot> g_threads;
+ inline std::atomic<uint64_t> g_threadSeq{0};
+ inline std::atomic<uint64_t> g_windowUpdates{0};
+ 
+diff --git a/runtime/include/guest_abi/cpu_context.h b/runtime/include/guest_abi/cpu_context.h
+--- a/runtime/include/guest_abi/cpu_context.h
++++ b/runtime/include/guest_abi/cpu_context.h
+@@ -59,7 +59,7 @@
+         if (ctx != nullptr) {
+             HangWatch::g_lastGuestCpuContext.store(ctx, std::memory_order_relaxed);
+             std::lock_guard<std::mutex> lock(HangWatch::g_threadMutex);
+-            HangWatch::g_threads[std::this_thread::get_id()] =
++            HangWatch::g_threads[ctx] =
+                 {ctx->pc, ctx->lr, ctx->gpr[1], HangWatch::g_threadSeq.fetch_add(1)};
+         }
+ 

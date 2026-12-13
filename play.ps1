@@ -82,10 +82,11 @@ function ApplyPatch($dir, $name) {
                 $added += [pscustomobject]@{ File = $target; Text = $Matches[1].Trim() }
             }
         }
-        $present = $added.Count -gt 0
+        $found = 0
         foreach ($a in $added) {
-            if ($a.Text -and -not (Select-String -Path $a.File -SimpleMatch $a.Text -Quiet)) { $present = $false }
+            if ($a.Text -and (Select-String -Path $a.File -SimpleMatch $a.Text -Quiet)) { $found++ }
         }
+        $present = $added.Count -gt 0 -and $found -ge [Math]::Ceiling($added.Count / 2)
         if ($present) { return }
         git -C $dir apply $patchFile
         Check "applying patch $name"

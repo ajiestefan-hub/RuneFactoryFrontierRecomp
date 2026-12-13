@@ -66,11 +66,28 @@ if (-not (Test-Path (Join-Path $Wii ".git"))) {
 $PatchDir = Join-Path $Repo "patches\wiicompiled"
 $patchChanged = $false
 function ApplyPatch($dir, $name) {
+    $patchFile = Join-Path $PatchDir "$name.patch"
     $applied = $true
-    try { git -C $dir apply --check --reverse (Join-Path $PatchDir "$name.patch") 2>$null; if ($LASTEXITCODE -ne 0) { $applied = $false } }
+    try { git -C $dir apply --check --reverse $patchFile 2>$null; if ($LASTEXITCODE -ne 0) { $applied = $false } }
     catch { $applied = $false }
     if (-not $applied) {
-        git -C $dir apply (Join-Path $PatchDir "$name.patch")
+        # A later patch may have edited the same lines, so neither reverse
+        # nor forward applies. If the patch's added lines are already in
+        # the target files, it is applied.
+        $added = @()
+        $target = $null
+        foreach ($line in Get-Content $patchFile) {
+            if ($line -match '^\+\+\+ b/(.+)$') { $target = Join-Path $dir $Matches[1] }
+            elseif ($line -match '^\+(?!\+\+)(.+)$' -and $target) {
+                $added += [pscustomobject]@{ File = $target; Text = $Matches[1].Trim() }
+            }
+        }
+        $present = $added.Count -gt 0
+        foreach ($a in $added) {
+            if ($a.Text -and -not (Select-String -Path $a.File -SimpleMatch $a.Text -Quiet)) { $present = $false }
+        }
+        if ($present) { return }
+        git -C $dir apply $patchFile
         Check "applying patch $name"
         $script:patchChanged = $true
     }

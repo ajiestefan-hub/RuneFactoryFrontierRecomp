@@ -225,6 +225,8 @@ def address_lines(natives: list[NativePlacement], placements: list[Placement]) -
     for native in natives:
         rows[native.replacement.address] = (native.here, native.name)
     for placement in placements:
+        if placement.what in KEPT_TRANSLATED:
+            continue
         earlier = rows.get(placement.pal)
         if earlier is not None and earlier[0] != placement.here:
             raise ValueError(

@@ -1,0 +1,22 @@
+diff --git a/runtime/src/hle/vi.cpp b/runtime/src/hle/vi.cpp
+--- a/runtime/src/hle/vi.cpp
++++ b/runtime/src/hle/vi.cpp
+@@ -1292,10 +1292,14 @@
+                 if (g_vi.retraceCount != retraceCount) break;
+             }
+             {
+-                const uint32_t saved = cpu->gpr[3];
+-                cpu->gpr[3] = 0;
+-                SelectThread_801a9c08(cpu);
+-                cpu->gpr[3] = saved;
++                // Frontier: scheduler return path is broken; do not yield.
++                // Instead mark the sound-archive load as done so init can
++                // proceed to the scene manager (audio fixed later).
++                static int s_sndWaitFrames = 0;
++                if (GuestRegion::IsForeignGame() &&
++                    Memory::Read32(0x803C8128u) == 0 && ++s_sndWaitFrames > 120) {
++                    Memory::Write32(0x803C8128u, 1);
++                }
+             }
+             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+             continue;

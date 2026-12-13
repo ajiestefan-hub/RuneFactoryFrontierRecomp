@@ -123,30 +123,6 @@ KEPT_TRANSLATED = {
     # just fills a fog adjustment table in guest memory, so run it translated.
     "GXInitFogAdjTable",
     "GX__InitFogAdjTable",
-    # Every GX function WiiCompiled only has a fatal stub for: run the
-    # original translated code (it writes GX registers through the FIFO).
-    "GXAbortFrame",
-    "GXCPInterruptHandler",
-    "GXPokeAlphaMode",
-    "GXPokeBlendMode",
-    "GXPokeColorUpdate",
-    "GXPokeDither",
-    "GXPokeDstAlpha",
-    "GXPokeZMode",
-    "GXSetBreakPtCallback",
-    "__GXAbort",
-    "__GXCalculateVLim",
-    "__GXCleanGPFifo",
-    "__GXDefaultTexRegionCallback",
-    "__GXDefaultTlutRegionCallback",
-    "__GXSendFlushPrim",
-    "__GXSetGenMode",
-    "__GXSetMatrixIndex",
-    "__GXSetProjection",
-    "__GXSetVAT",
-    "__GXSetVCD",
-    "__GXSetViewport",
-    "__GXShutdown",
 }
 
 

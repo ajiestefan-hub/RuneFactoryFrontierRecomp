@@ -1,0 +1,22 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -214,3 +214,18 @@
+     return 1;
+ }
+ PPC_NATIVE_OVERRIDE(80197380, KPADRead_80197380, int32_t, (int32_t chan, uint32_t buf, int32_t count), (chan, buf, count));
++
++// WPADProbe: Frontier gates its first scene transition on a connected Wii
++// Remote; report channel 0 connected (type 0 = no extension).
++extern "C" int32_t WPADProbe_801c0990(int32_t chan, uint32_t typePtr)
++{
++    if (chan != 0) return -1;
++    if (typePtr != 0) {
++        try {
++            uint8_t* dst = Memory::GetPointer(typePtr, 4);
++            dst[0] = dst[1] = dst[2] = dst[3] = 0;
++        } catch (const Memory::AccessViolation&) { return -1; }
++    }
++    return 0;
++}
++PPC_NATIVE_OVERRIDE(801C0990, WPADProbe_801c0990, int32_t, (int32_t chan, uint32_t typePtr), (chan, typePtr));

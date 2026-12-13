@@ -1,0 +1,125 @@
+diff --git a/runtime/src/system_bridge.cpp b/runtime/src/system_bridge.cpp
+index b415c46..142fba2 100644
+--- a/runtime/src/system_bridge.cpp
++++ b/runtime/src/system_bridge.cpp
+@@ -8,6 +8,8 @@
+ #include <sstream>
+ #include <string>
+ #include <vector>
++#include <chrono>
++#include <thread>
+ 
+ #if defined(_WIN32)
+ #ifndef NOMINMAX
+@@ -18,6 +20,7 @@
+ 
+ 
+ #include "abi_bridge.h"
++#include "guest_abi/hang_watch.h"
+ #include "memory.h"
+ #include "ppc_runtime.h"
+ #include "recomp_mod_loader.h"
+@@ -309,9 +312,72 @@ void DumpGuestCrashHints(std::ostream& os, const CpuContext* cpu) {
+ 
+ } // namespace
+ 
++// A foreign game is still being brought up, and when it hangs, its own thread is the one that is stuck.
++// This thread notices when the window has not been updated for a while and prints where the guest is
++// (the registers and the stack's back chain), every few seconds while it stays that way, so the log
++// says where to look. Mario Kart Wii does not start it.
++std::string VI_HLE_DescribeState();
++
++void StartForeignGameHangWatch() {
++    if (!::GuestRegion::IsForeignGame()) {
++        return;
++    }
++    std::thread([] {
++        constexpr int kQuietSecondsBeforeReport = 5;
++        constexpr int kReports = 6;
++        // While the window keeps updating, a snapshot every so often still says where the game
++        // spends its time, for a game that runs but never shows anything.
++        constexpr int kSecondsBetweenSnapshots = 15;
++        constexpr int kSnapshots = 8;
++        uint64_t lastUpdates = HangWatch::g_windowUpdates.load(std::memory_order_relaxed);
++        int quietSeconds = 0;
++        int reports = 0;
++        int seconds = 0;
++        int snapshots = 0;
++        while (reports < kReports || snapshots < kSnapshots) {
++            std::this_thread::sleep_for(std::chrono::seconds(1));
++            ++seconds;
++            const uint64_t updates = HangWatch::g_windowUpdates.load(std::memory_order_relaxed);
++            if (updates != lastUpdates) {
++                if (snapshots < kSnapshots && seconds % kSecondsBetweenSnapshots == 0) {
++                    const CpuContext* cpu = HangWatch::g_lastGuestCpuContext.load(std::memory_order_relaxed);
++                    if (cpu != nullptr) {
++                        std::cerr << "[hang-watch] snapshot after " << seconds << " s ("
++                                  << updates << " window updates); VI: " << VI_HLE_DescribeState()
++                                  << "; the last guest context that ran:" << std::endl;
++                        SystemBridge::DumpCpuState(std::cerr, cpu);
++                        std::cerr.flush();
++                        ++snapshots;
++                    }
++                }
++                lastUpdates = updates;
++                quietSeconds = 0;
++                continue;
++            }
++            if (reports >= kReports) {
++                continue;
++            }
++            if (++quietSeconds % kQuietSecondsBeforeReport != 0) {
++                continue;
++            }
++            const CpuContext* cpu = HangWatch::g_lastGuestCpuContext.load(std::memory_order_relaxed);
++            if (cpu == nullptr) {
++                continue;
++            }
++            std::cerr << "[hang-watch] the window has not been updated for " << quietSeconds
++                      << " s (" << updates << " window updates); VI: " << VI_HLE_DescribeState()
++                      << "; the last guest context that ran:" << std::endl;
++            SystemBridge::DumpCpuState(std::cerr, cpu);
++            std::cerr.flush();
++            ++reports;
++        }
++    }).detach();
++}
++
+ void SystemBridge::Initialize() {
+     const auto memoryConfig = Memory::Config::WiiDefaults();
+     Memory::Init(memoryConfig);
++    StartForeignGameHangWatch();
+ 
+     SeedLowMemDefaults(memoryConfig);
+ 
+@@ -375,6 +441,12 @@ void SystemBridge::Initialize() {
+     }
+     RT_LOG(RT_TAG_RUNTIME) << "Executed " << dolCount << " main DOL static constructors." << std::endl;
+ 
++    // A foreign game has no StaticR.rel.
++    if (::GuestRegion::IsForeignGame()) {
++        g_suppressSehReporting = false;
++        return;
++    }
++
+     // StaticR.rel ctors must be run manually since we aren't using OSLink
+     RT_LOG(RT_TAG_RUNTIME) << "Running static constructors for StaticR.rel..." << std::endl;
+ 
+@@ -549,8 +621,15 @@ void SystemBridge::SeedLowMemDefaults(const Memory::Config& config) {
+     // Seed OS clock values used by SDK timing helpers (OSBusClock/OSClock).
+     entries.push_back({0x800000F8u, kBusClockHz, "__OSBusClock"});
+     entries.push_back({0x800000FCu, kCpuClockHz, "__OSClock"});
+-    entries.push_back({0x80003140u, kIos36Version, "IOS36 version"});
+-    entries.push_back({0x80003144u, kIos36Date, "IOS36 date"});
++    // A foreign game boots under the IOS its disc asks for. Newer SDKs check in OSInit that the IOS in
++    // 0x80003140 is the one the apploader left in 0x80003188, and stop with ERROR #002 otherwise.
++    const bool foreignIos = ::GuestRegion::IsForeignGame() && ::GuestRegion::kForeignGameIosVersion != 0;
++    const uint32_t iosVersion = foreignIos ? ::GuestRegion::kForeignGameIosVersion : kIos36Version;
++    entries.push_back({0x80003140u, iosVersion, "IOS version"});
++    entries.push_back({0x80003144u, kIos36Date, "IOS date"});
++    if (foreignIos) {
++        entries.push_back({0x80003188u, iosVersion, "IOS the game asks for"});
++    }
+ 
+     if (mem1Size != 0) {
+         const uint32_t mem1End = Memory::kMem1CachedBase + mem1Size;

@@ -1,0 +1,12 @@
+diff --git a/runtime/src/system_bridge.cpp b/runtime/src/system_bridge.cpp
+--- a/runtime/src/system_bridge.cpp
++++ b/runtime/src/system_bridge.cpp
+@@ -364,2 +364,8 @@
+                                   << " objst=" << (ReadGuest32NoThrow(0x8057110Cu).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x8057110Cu).value_or(0) + 0x174u).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu) << std::dec
++                                  << " scst=" << (ReadGuest32NoThrow(0x8057110Cu).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x8057110Cu).value_or(0) + 0xCu).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu)
++                                  << " task=0x" << std::hex << ReadGuest32NoThrow(0x805713B8u).value_or(0xFFFFFFFFu)
++                                  << " node=0x" << ReadGuest32NoThrow(0x805710A8u).value_or(0xFFFFFFFFu)
++                                  << " busy=0x" << ReadGuest32NoThrow(0x805710A4u).value_or(0xFFFFFFFFu)
++                                  << " ldr=0x" << ReadGuest32NoThrow(0x803A4BACu).value_or(0xFFFFFFFFu)
++                                  << " lq=0x" << ReadGuest32NoThrow(0x803C8664u).value_or(0xFFFFFFFFu) << std::dec
+                                   << "; the last guest context that ran:" << std::endl;

@@ -86,7 +86,7 @@ function ApplyPatch($dir, $name) {
         foreach ($a in $added) {
             if ($a.Text -and (Select-String -Path $a.File -SimpleMatch $a.Text -Quiet)) { $found++ }
         }
-        $present = $added.Count -gt 0 -and $found -ge [Math]::Ceiling($added.Count / 2)
+        $present = $added.Count -gt 0 -and $found -gt ($added.Count / 2)
         if ($present) { return }
         git -C $dir apply $patchFile
         Check "applying patch $name"

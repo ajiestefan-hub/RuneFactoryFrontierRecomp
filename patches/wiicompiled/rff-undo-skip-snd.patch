@@ -1,0 +1,19 @@
+diff --git a/runtime/src/hle/vi.cpp b/runtime/src/hle/vi.cpp
+--- a/runtime/src/hle/vi.cpp
++++ b/runtime/src/hle/vi.cpp
+@@ -1290,15 +1290,6 @@
+                 std::lock_guard<std::mutex> lock(g_viMutex);
+                 if (g_vi.retraceCount != retraceCount) break;
+             }
+-            {
+-                // Frontier: mark the sound-archive load as done after a
+-                // short wait so init proceeds to the scene manager.
+-                static int s_sndWaitFrames = 0;
+-                if (GuestRegion::IsForeignGame() &&
+-                    Memory::Read32(0x803C8128u) == 0 && ++s_sndWaitFrames > 120) {
+-                    Memory::Write32(0x803C8128u, 1);
+-                }
+-            }
+             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+             continue;
+             cpu->gpr[3] = kViRetraceQueueAddr;

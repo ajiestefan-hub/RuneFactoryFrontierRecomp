@@ -1,0 +1,19 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -262,2 +262,5 @@
+     // Original drain loop, bounded, with host sleep so async loads finish.
++    std::fprintf(stderr, "[rff] drain start task=%08X/%08X flag=%08X layout=%08X/%08X loadq=%08X\n",
++        Memory::Read32(0x804DCAF4u), Memory::Read32(0x804DCB0Cu), Memory::Read32(0x805713B8u),
++        Memory::Read32(0x804B9D4Cu), Memory::Read32(0x804B9D50u), Memory::Read32(0x803C8664u));
+     for (int i = 0; i < 100000; ++i) {
+@@ -275,3 +278,8 @@
+         *ctx = saved;
+-        if (pending == 0) return;
++        if (pending == 0) {
++            std::fprintf(stderr, "[rff] drain done iters=%d task=%08X/%08X flag=%08X layout=%08X/%08X loadq=%08X\n", i + 1,
++                Memory::Read32(0x804DCAF4u), Memory::Read32(0x804DCB0Cu), Memory::Read32(0x805713B8u),
++                Memory::Read32(0x804B9D4Cu), Memory::Read32(0x804B9D50u), Memory::Read32(0x803C8664u));
++            return;
++        }
+         if (i % 100 == 99)

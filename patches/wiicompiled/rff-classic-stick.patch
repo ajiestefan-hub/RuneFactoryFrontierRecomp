@@ -1,0 +1,16 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -232,2 +232,12 @@
+             prevClassic = chold;
++            const bool* keys = SDL_GetKeyboardState(nullptr);
++            float sx = 0.0f, sy = 0.0f;
++            if (keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]) sx -= 1.0f;
++            if (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT]) sx += 1.0f;
++            if (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP]) sy += 1.0f;
++            if (keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN]) sy -= 1.0f;
++            const auto putf = [&](uint32_t off, float v) {
++                uint32_t bits; std::memcpy(&bits, &v, 4); put32(off, bits);
++            };
++            putf(0x6C, sx); putf(0x70, sy);
+         } else {

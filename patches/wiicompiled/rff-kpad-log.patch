@@ -1,0 +1,11 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -176,6 +176,7 @@
+     if (st.button & PAD_BUTTON_DOWN) hold |= 0x0400;
+     if (st.button & PAD_BUTTON_UP) hold |= 0x0800;
+     static uint32_t prevHold[4]{};
++    if (hold != 0) std::fprintf(stderr, "[kpad] chan=%d hold=0x%04X\n", chan, hold);
+     const int32_t idx = chan >= 0 && chan < 4 ? chan : 0;
+     const uint32_t trig = hold & ~prevHold[idx];
+     const uint32_t release = prevHold[idx] & ~hold;

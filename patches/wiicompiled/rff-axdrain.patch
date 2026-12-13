@@ -1,8 +1,10 @@
 diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
 --- a/runtime/src/hle/input/pad.cpp
 +++ b/runtime/src/hle/input/pad.cpp
-@@ -254 +254,5 @@
- 
+@@ -252,2 +252,6 @@
+ }
+ PPC_NATIVE_OVERRIDE(801C0990, WPADProbe_801c0990, int32_t, (int32_t chan, uint32_t typePtr), (chan, typePtr));
++
 +// Frontier: NW4R sound task drain busy-waits for a thread that never gets
 +// scheduled; skip the wait so the scene can proceed (audio fixed later).
 +extern "C" void AXDrainWait_801e5c20() {}

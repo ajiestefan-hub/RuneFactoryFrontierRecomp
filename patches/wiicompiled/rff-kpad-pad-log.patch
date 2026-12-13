@@ -1,0 +1,11 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -160,6 +160,7 @@
+ extern "C" int32_t KPADRead_80197380(int32_t chan, uint32_t buf, int32_t count)
+ {
+     static int calls = 0; if (++calls <= 3) std::fprintf(stderr, "[kpad] call chan=%d count=%d\n", chan, count);
++    if (calls % 300 == 0) { PADStatus s2[PAD_CHANMAX]{}; PADRead(s2); std::fprintf(stderr, "[kpad] pad0 err=%d btn=0x%04X pad1 err=%d btn=0x%04X\n", s2[0].err, s2[0].button, s2[1].err, s2[1].button); }
+     if (buf == 0 || count <= 0) return 0;
+     PADStatus statuses[PAD_CHANMAX]{};
+     PADRead(statuses);

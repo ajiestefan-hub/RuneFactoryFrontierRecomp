@@ -1,0 +1,27 @@
+diff --git a/runtime/src/memory.cpp b/runtime/src/memory.cpp
+--- a/runtime/src/memory.cpp
++++ b/runtime/src/memory.cpp
+@@ -623,7 +623,7 @@
+ // MMIO reads have no backing store or generic HLE. Answering zero (the old sparse fallback) turned
+ // unimplemented devices into silent hangs, so unmapped reads throw like MMIO writes; every device
+ // we do implement is hooked at the function level, so a hit here means a missing HLE hook.
+-bool IsViRegister(uint32_t addr) { return addr >= 0xCC002000u && addr < 0xCC003000u; }
++bool IsViRegister(uint32_t addr) { return addr >= 0xCC000000u && addr < 0xCC010000u && !(addr >= 0xCC008000u && addr < 0xCC009000u); }
+ [[noreturn]] void ThrowMmioReadBlocked(uint32_t addr, size_t length) {
+     std::ostringstream reason;
+     reason << (MemoryInline::IsGpuFifoAddress(addr)
+diff --git a/runtime/src/guest_flat_memory.cpp b/runtime/src/guest_flat_memory.cpp
+--- a/runtime/src/guest_flat_memory.cpp
++++ b/runtime/src/guest_flat_memory.cpp
+@@ -789,9 +789,9 @@
+     //    answering zero would turn a missing device into a silent hang, so both are reported instead.
+     // Rune Factory Frontier's OS font code reads the VI DTV register
+     // (0xCC00206E) directly; answer VI registers with a zero page.
+-    if (guestAddress >= 0xCC002000u && guestAddress < 0xCC003000u) {
++    if (guestAddress >= 0xCC000000u && guestAddress < 0xCC010000u && !(guestAddress >= 0xCC008000u && guestAddress < 0xCC009000u)) {
+         std::lock_guard<std::mutex> lock(StateMutex());
+-        if (ProtectRange(g_base + 0xCC002000ull, 0x1000, kProtReadWrite)) {
++        if (ProtectRange(g_base + (guestAddress & ~0xFFFu), 0x1000, kProtReadWrite)) {
+             return true;
+         }
+     }

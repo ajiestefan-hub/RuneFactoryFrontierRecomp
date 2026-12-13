@@ -75,7 +75,7 @@ function ApplyPatch($dir, $name) {
         $script:patchChanged = $true
     }
 }
-foreach ($p in "skip-calls-outside-ram","foreign-game-addresses","foreign-game-translator","rff-vi-mmio","rff-vi-mmio-checked","rff-vi-mmio-zero") {
+foreach ($p in "skip-calls-outside-ram","foreign-game-addresses","foreign-game-translator","rff-vi-mmio","rff-vi-mmio-checked","rff-vi-mmio-zero","rff-mmio-all") {
     ApplyPatch $Wii $p
 }
 foreach ($p in "aurora-storage-buffer","aurora-overrun-layout","aurora-interpolation-30fps",

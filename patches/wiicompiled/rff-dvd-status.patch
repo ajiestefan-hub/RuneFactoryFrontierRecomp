@@ -1,0 +1,14 @@
+diff --git a/runtime/src/hle/storage/dvd.cpp b/runtime/src/hle/storage/dvd.cpp
+--- a/runtime/src/hle/storage/dvd.cpp
++++ b/runtime/src/hle/storage/dvd.cpp
+@@ -883,6 +883,10 @@
+     initializing = false;
+ }
+ PPC_NATIVE_OVERRIDE_VOID(8015EA1C, DVDInit_8015EA1C, (), ());
++// Frontier polls DVDGetDriveStatus every frame to decide its scene; the
++// translated SDK state never becomes ready under HLE, so report ready.
++extern "C" int32_t DVDGetDriveStatus_80162b50() { return 0; }
++PPC_NATIVE_OVERRIDE(80162B50, DVDGetDriveStatus_80162b50, int32_t, (), ());
+ 
+ // FST-only DVD functions run translated so mods can override them safely.
+ 

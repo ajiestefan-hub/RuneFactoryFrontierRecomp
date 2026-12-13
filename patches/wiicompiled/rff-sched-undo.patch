@@ -1,0 +1,50 @@
+diff --git a/runtime/src/hle/os/os_scheduler.cpp b/runtime/src/hle/os/os_scheduler.cpp
+--- a/runtime/src/hle/os/os_scheduler.cpp
++++ b/runtime/src/hle/os/os_scheduler.cpp
+@@ -144,21 +144,8 @@
+         return;
+     }
+ 
+-    // Get current context. Frontier reaches here with both zero (its boot
+-    // path never seeded them), which made every yield a no-op and starved
+-    // the sound loader thread; seed the default thread context.
+     uint32_t currentContext = ::Memory::Read32(kOSCurrentContextAddr);
+     uint32_t runningContext = ::Memory::Read32(kOSRunningContextAddr);
+-    if (currentContext == 0 && runningContext == 0) {
+-        currentContext = kDefaultThreadContextAddr;
+-        runningContext = kDefaultThreadContextAddr;
+-        ::Memory::Write32(kOSCurrentContextAddr, currentContext);
+-        ::Memory::Write32(kOSRunningContextAddr, runningContext);
+-        // The seeded default thread also needs a sane state/priority or
+-        // the scheduler never reselects it after switching away.
+-        ::Memory::Write16(kDefaultThreadContextAddr + 0x2C8u, 2);
+-        ::Memory::Write32(kDefaultThreadContextAddr + 0x2D0u, 16);
+-    }
+     
+     // Early exit if no thread system is initialized yet
+         // (both current and running contexts are 0)
+@@ -353,21 +340,11 @@
+         // If we don't have a current guest fiber but we DO have a running context,
+         // register the running context as the "main thread" fiber.
+         // This allows the main thread to participate in fiber switching.
+-        // Frontier: the worker thread may already be recorded as the
+-        // current guest thread before the default (main) thread is ever
+-        // registered, so register the running context unconditionally.
+-        if (runningContext != 0 && !Fiber::GuestFiberManager::HasFiber(runningContext)) {
+-            Fiber::GuestFiberManager::RegisterMainThreadAsFiber(runningContext, cpu);
+-        }
+         if (currentGuestThread == 0 && runningContext != 0) {
++            if (!Fiber::GuestFiberManager::HasFiber(runningContext)) {
++                Fiber::GuestFiberManager::RegisterMainThreadAsFiber(runningContext, cpu);
++            }
+             currentGuestThread = runningContext;
+-        }
+-        {
+-            static bool s_mainFiberSeeded = false;
+-            if (!s_mainFiberSeeded && runningContext == kDefaultThreadContextAddr) {
+-                currentGuestThread = runningContext;
+-                s_mainFiberSeeded = true;
+-            }
+         }
+         
+         // Check if target thread has a fiber

@@ -1,0 +1,42 @@
+diff --git a/runtime/src/hle/gx/gx_stubs.cpp b/runtime/src/hle/gx/gx_stubs.cpp
+--- a/runtime/src/hle/gx/gx_stubs.cpp
++++ b/runtime/src/hle/gx/gx_stubs.cpp
+@@ -153,3 +153,38 @@
+     // WPAR reset - not needed on host
+ }
+ PPC_NATIVE_OVERRIDE_VOID(8016e6b0, GX__ResetWriteGatherPipe_8016e6b0, (), ());
++
++// Frontier: archive buffers can land at low guest addresses, so the
++// game's "already bound" heuristic (descriptor offset >= 0x80000000)
++// never triggers and TPLBind relocates the same TPL repeatedly,
++// corrupting its pointers. Make bind idempotent.
++extern "C" void TPLBind_801b7410(uint32_t tpl) {
++    if (tpl == 0) return;
++    const uint32_t descOff = Memory::Read32(tpl + 8u);
++    if (descOff != 0xCu) return; // already relocated
++    const uint32_t count = Memory::Read32(tpl + 4u);
++    const uint32_t desc = tpl + descOff;
++    Memory::Write32(tpl + 8u, desc);
++    for (uint32_t i = 0; i < count; ++i) {
++        const uint32_t d = desc + i * 8u;
++        uint32_t img = Memory::Read32(d);
++        if (img != 0) {
++            img += tpl;
++            Memory::Write32(d, img);
++            if (Memory::Read8(img + 0x23u) == 0) {
++                Memory::Write32(img + 8u, Memory::Read32(img + 8u) + tpl);
++                Memory::Write8(img + 0x23u, 1);
++            }
++        }
++        uint32_t pal = Memory::Read32(d + 4u);
++        if (pal != 0) {
++            pal += tpl;
++            Memory::Write32(d + 4u, pal);
++            if (Memory::Read8(pal + 2u) == 0) {
++                Memory::Write32(pal + 8u, Memory::Read32(pal + 8u) + tpl);
++                Memory::Write8(pal + 2u, 1);
++            }
++        }
++    }
++}
++PPC_NATIVE_OVERRIDE_VOID(801B7410, TPLBind_801b7410, (uint32_t tpl), (tpl));

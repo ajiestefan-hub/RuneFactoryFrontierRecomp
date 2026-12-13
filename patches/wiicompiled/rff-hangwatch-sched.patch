@@ -1,10 +1,13 @@
 diff --git a/runtime/src/system_bridge.cpp b/runtime/src/system_bridge.cpp
 --- a/runtime/src/system_bridge.cpp
 +++ b/runtime/src/system_bridge.cpp
-@@ -348,3 +348,6 @@
+@@ -350,6 +350,9 @@
                                    << " dvdscene=" << ReadGuest32NoThrow(0x80570FC4u).value_or(0xFFFFFFFFu)
                                    << " fade=0x" << std::hex << ReadGuest32NoThrow(0x803A3E84u).value_or(0xFFFFFFFFu) << "/" << ReadGuest32NoThrow(0x803A3E88u).value_or(0xFFFFFFFFu) << std::dec
                                    << " pad=0x" << std::hex << ReadGuest32NoThrow(0x803BFF30u).value_or(0xFFFFFFFFu) << "/" << ReadGuest32NoThrow(0x803BFF40u).value_or(0xFFFFFFFFu) << std::dec
 +                                  << " dis=" << ReadGuest32NoThrow(0x80571508u).value_or(0xFFFFFFFFu)
 +                                  << " pend=0x" << std::hex << ReadGuest32NoThrow(0x80571510u).value_or(0xFFFFFFFFu) << std::dec
 +                                  << " snd=" << ReadGuest32NoThrow(0x803C8128u).value_or(0xFFFFFFFFu)
+                                   << "; the last guest context that ran:" << std::endl;
+                         SystemBridge::DumpCpuState(std::cerr, cpu);
+                         std::cerr.flush();

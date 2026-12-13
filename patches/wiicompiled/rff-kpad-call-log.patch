@@ -1,0 +1,11 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -159,6 +159,7 @@
+ // here; feed it the same host gamepad PADRead gathers, mapped to WPAD bits.
+ extern "C" int32_t KPADRead_80197380(int32_t chan, uint32_t buf, int32_t count)
+ {
++    static int calls = 0; if (++calls <= 3) std::fprintf(stderr, "[kpad] call chan=%d count=%d\n", chan, count);
+     if (buf == 0 || count <= 0) return 0;
+     PADStatus statuses[PAD_CHANMAX]{};
+     PADRead(statuses);

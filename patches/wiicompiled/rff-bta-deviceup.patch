@@ -1,0 +1,15 @@
+diff --git a/runtime/src/hle/os/os_interrupt.cpp b/runtime/src/hle/os/os_interrupt.cpp
+--- a/runtime/src/hle/os/os_interrupt.cpp
++++ b/runtime/src/hle/os/os_interrupt.cpp
+@@ -461,6 +461,11 @@
+ PPC_NATIVE_OVERRIDE(80169260, EXIUnlock_80169260, uint32_t, (uint32_t channel), (channel));
+ PPC_NATIVE_OVERRIDE(80169164, EXILock_80169164, uint32_t, (uint32_t channel, uint32_t device, uint32_t callback), (channel, device, callback));
+ 
++// BTA_DmIsDeviceUp: Frontier's WPADInit busy-waits on this with a no-op
++// delay, starving the Bluetooth stack thread that would raise it.
++extern "C" uint32_t BTA_DmIsDeviceUp_8013491c() { return 1; }
++PPC_NATIVE_OVERRIDE(8013491C, BTA_DmIsDeviceUp_8013491c, uint32_t, (), ());
++
+ // ----------------------------------------------------------------------------
+ // IPC Register Access Stubs (0x80193020 write / 0x80193010 read): Broadway-IOS MMIO,
+ // unmapped here, so abort loudly instead of crashing silently.

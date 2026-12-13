@@ -1,0 +1,27 @@
+diff --git a/runtime/src/hle/os/os_interrupt.cpp b/runtime/src/hle/os/os_interrupt.cpp
+index 9e056e2..a78c491 100644
+--- a/runtime/src/hle/os/os_interrupt.cpp
++++ b/runtime/src/hle/os/os_interrupt.cpp
+@@ -387,6 +387,14 @@ EXI_CHANNEL_STUB(EXISync_80168380, 5, "chan=")
+ //           Stub: Return 1 (success) to bypass internal callback logic that causes the 0x0 crash.
+ EXI_CHANNEL_STUB(EXIUnlock_80169260, 5, "chan=")
+ 
++// EXILock: the translated original spins on lock state EXIInit/EXIUnlock
++// stubs never maintain (Frontier's OS font ROM read hangs there).
++extern "C" uint32_t EXILock_80169164(uint32_t channel, uint32_t device, uint32_t callback)
++{
++    (void)channel; (void)device; (void)callback;
++    return 1;
++}
++
+ // ----------------------------------------------------------------------------
+ // OSSetPowerCallback (0x801AB75C): sets the power-button callback pointer in the SDA (r13);
+ // the real STM/IOS registration is stubbed.
+@@ -451,6 +459,7 @@ PPC_NATIVE_OVERRIDE(80167F68, EXIImm_80167f68, uint32_t, (uint32_t channel, uint
+ PPC_NATIVE_OVERRIDE(80168288, EXIDma_80168288, uint32_t, (uint32_t channel, uint32_t buffer, uint32_t length, uint32_t type, uint32_t callback), (channel, buffer, length, type, callback));
+ PPC_NATIVE_OVERRIDE(80168380, EXISync_80168380, uint32_t, (uint32_t channel), (channel));
+ PPC_NATIVE_OVERRIDE(80169260, EXIUnlock_80169260, uint32_t, (uint32_t channel), (channel));
++PPC_NATIVE_OVERRIDE(80169164, EXILock_80169164, uint32_t, (uint32_t channel, uint32_t device, uint32_t callback), (channel, device, callback));
+ 
+ // ----------------------------------------------------------------------------
+ // IPC Register Access Stubs (0x80193020 write / 0x80193010 read): Broadway-IOS MMIO,

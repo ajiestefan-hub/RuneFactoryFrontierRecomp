@@ -97,7 +97,7 @@ function ApplyPatch($dir, $name, $fullRebuild = $false) {
 foreach ($p in "skip-calls-outside-ram","foreign-game-addresses","foreign-game-translator") {
     ApplyPatch $Wii $p $true
 }
-foreach ($p in "rff-vi-mmio","rff-vi-mmio-checked","rff-vi-mmio-zero","rff-mmio-all","rff-gx-stubs-noop","rff-exilock","rff-bta-deviceup","rff-hangwatch-vi","rff-hangwatch-threads","rff-hangwatch-ctx","rff-gxdrawdone","rff-viwait-poll","rff-hangwatch-state","rff-dvd-log","rff-hangwatch-loadq","rff-dvd-status","rff-hangwatch-gate","rff-hangwatch-fade","rff-hangwatch-pad","rff-kpadread","rff-kpad-log","rff-kpad-call-log","rff-kpad-pad-log","rff-kpad-keyboard","rff-kpad-keyboard2","rff-kpad-autopress","rff-wpadprobe","rff-hangwatch-sm","rff-hangwatch-snd","rff-viwait-yield","rff-hangwatch-state","rff-dvd-log") {
+foreach ($p in "rff-vi-mmio","rff-vi-mmio-checked","rff-vi-mmio-zero","rff-mmio-all","rff-gx-stubs-noop","rff-exilock","rff-bta-deviceup","rff-hangwatch-vi","rff-hangwatch-threads","rff-hangwatch-ctx","rff-gxdrawdone","rff-viwait-poll","rff-hangwatch-state","rff-dvd-log","rff-hangwatch-loadq","rff-dvd-status","rff-hangwatch-gate","rff-hangwatch-fade","rff-hangwatch-pad","rff-kpadread","rff-kpad-log","rff-kpad-call-log","rff-kpad-pad-log","rff-kpad-keyboard","rff-kpad-keyboard2","rff-kpad-autopress","rff-wpadprobe","rff-hangwatch-sm","rff-hangwatch-snd","rff-viwait-yield","rff-viwait-select","rff-hangwatch-state","rff-dvd-log") {
     ApplyPatch $Wii $p
 }
 foreach ($p in "aurora-storage-buffer","aurora-overrun-layout","aurora-interpolation-30fps",

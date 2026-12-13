@@ -87,7 +87,7 @@ function ApplyPatch($dir, $name, $fullRebuild = $false) {
         foreach ($a in $added) {
             if ($a.Text -and (Test-Path $a.File) -and (Select-String -Path $a.File -SimpleMatch $a.Text -Quiet)) { $found++ }
         }
-        $present = $added.Count -gt 0 -and ($found -eq $added.Count -or ($name -notlike "rff-kpad*" -and $found -gt ($added.Count / 2)))
+        $present = $added.Count -gt 0 -and ($found -eq $added.Count -or ($name -ne "rff-kpad-keyboard" -and $found -gt ($added.Count / 2)))
         if ($present) { return }
         git -C $dir apply $patchFile
         Check "applying patch $name"

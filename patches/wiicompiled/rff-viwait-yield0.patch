@@ -1,0 +1,12 @@
+diff --git a/runtime/src/hle/vi.cpp b/runtime/src/hle/vi.cpp
+--- a/runtime/src/hle/vi.cpp
++++ b/runtime/src/hle/vi.cpp
+@@ -1293,7 +1293,7 @@
+             }
+             {
+                 const uint32_t saved = cpu->gpr[3];
+-                cpu->gpr[3] = 1;
++                cpu->gpr[3] = 0;
+                 SelectThread_801a9c08(cpu);
+                 cpu->gpr[3] = saved;
+             }

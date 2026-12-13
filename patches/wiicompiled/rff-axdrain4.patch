@@ -1,0 +1,37 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -13,2 +13,4 @@
+ #include <cstring>
++#include <thread>
++#include <chrono>
+ 
+@@ -259,9 +261,21 @@
+ {
+-    // One drain iteration, then return instead of busy-waiting.
+-    CpuContext saved = *ctx;
+-    ctx->gpr[3] = 1;
+-    InvokeIndirectCpu(0x80050C04u, ctx);
+-    *ctx = saved;
+-    InvokeIndirectCpu(0x801E5998u, ctx);
+-    *ctx = saved;
++    // Original drain loop, bounded, with host sleep so async loads finish.
++    for (int i = 0; i < 100000; ++i) {
++        CpuContext saved = *ctx;
++        ctx->gpr[3] = 1;
++        InvokeIndirectCpu(0x80050C04u, ctx);
++        *ctx = saved;
++        InvokeIndirectCpu(0x801E5998u, ctx);
++        *ctx = saved;
++        ctx->gpr[3] = 1;
++        InvokeIndirectCpu(0x80050C04u, ctx);
++        *ctx = saved;
++        InvokeIndirectCpu(0x801E5D2Cu, ctx);
++        const uint32_t pending = ctx->gpr[3];
++        *ctx = saved;
++        if (pending == 0) return;
++        if (i % 100 == 99)
++            std::this_thread::sleep_for(std::chrono::milliseconds(1));
++    }
++    std::fprintf(stderr, "[rff] drain timeout\n");
+ }

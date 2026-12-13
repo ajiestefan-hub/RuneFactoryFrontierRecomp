@@ -1,0 +1,6 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -257,1 +257,2 @@
+ extern "C" void AXDrainWait_801e5c20() {}
++PPC_NATIVE_OVERRIDE_VOID(801E5C20, AXDrainWait_801e5c20, (), ());

@@ -1,0 +1,7 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -265,2 +265,3 @@
+         Memory::Read32(0x804B9D4Cu), Memory::Read32(0x804B9D50u), Memory::Read32(0x803C8664u));
++    std::fprintf(stderr, "[rff] drain node=%08X busy=%08X loader=%08X\n", Memory::Read32(0x805710A8u), Memory::Read32(0x805710A4u), Memory::Read32(0x803A4BACu));
+     for (int i = 0; i < 100000; ++i) {

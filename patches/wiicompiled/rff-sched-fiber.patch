@@ -1,0 +1,24 @@
+diff --git a/runtime/src/hle/os/os_scheduler.cpp b/runtime/src/hle/os/os_scheduler.cpp
+--- a/runtime/src/hle/os/os_scheduler.cpp
++++ b/runtime/src/hle/os/os_scheduler.cpp
+@@ -353,11 +353,16 @@
+         // If we don't have a current guest fiber but we DO have a running context,
+         // register the running context as the "main thread" fiber.
+         // This allows the main thread to participate in fiber switching.
++        // Frontier: the worker thread may already be recorded as the
++        // current guest thread before the default (main) thread is ever
++        // registered, so register the running context unconditionally.
++        if (runningContext != 0 && !Fiber::GuestFiberManager::HasFiber(runningContext)) {
++            Fiber::GuestFiberManager::RegisterMainThreadAsFiber(runningContext, cpu);
++        }
+         if (currentGuestThread == 0 && runningContext != 0) {
+-            if (!Fiber::GuestFiberManager::HasFiber(runningContext)) {
+-                Fiber::GuestFiberManager::RegisterMainThreadAsFiber(runningContext, cpu);
+-            }
+-            // Whether we registered it or it already existed, use it as the current thread
++            currentGuestThread = runningContext;
++        }
++        if (runningContext == kDefaultThreadContextAddr) {
+             currentGuestThread = runningContext;
+         }
+         

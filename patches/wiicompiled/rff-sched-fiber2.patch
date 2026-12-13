@@ -1,0 +1,18 @@
+diff --git a/runtime/src/hle/os/os_scheduler.cpp b/runtime/src/hle/os/os_scheduler.cpp
+--- a/runtime/src/hle/os/os_scheduler.cpp
++++ b/runtime/src/hle/os/os_scheduler.cpp
+@@ -362,8 +362,12 @@
+         if (currentGuestThread == 0 && runningContext != 0) {
+             currentGuestThread = runningContext;
+         }
+-        if (runningContext == kDefaultThreadContextAddr) {
+-            currentGuestThread = runningContext;
++        {
++            static bool s_mainFiberSeeded = false;
++            if (!s_mainFiberSeeded && runningContext == kDefaultThreadContextAddr) {
++                currentGuestThread = runningContext;
++                s_mainFiberSeeded = true;
++            }
+         }
+         
+         // Check if target thread has a fiber

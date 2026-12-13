@@ -1,9 +1,7 @@
 diff --git a/runtime/src/hle/vi.cpp b/runtime/src/hle/vi.cpp
 --- a/runtime/src/hle/vi.cpp
 +++ b/runtime/src/hle/vi.cpp
-@@ -1301,6 +1301,24 @@
-                     Memory::Write32(0x803C8128u, 1);
-                 }
+@@ -1303,2 +1303,20 @@
              }
 +            {
 +                // Frontier: worker thread never gets scheduled while main
@@ -24,5 +22,3 @@ diff --git a/runtime/src/hle/vi.cpp b/runtime/src/hle/vi.cpp
 +                }
 +            }
              std::this_thread::sleep_for(std::chrono::milliseconds(1));
-             continue;
-             cpu->gpr[3] = kViRetraceQueueAddr;

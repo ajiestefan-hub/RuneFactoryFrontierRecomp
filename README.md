@@ -13,9 +13,9 @@ and the *Magical Melody* recompilation ([HMMMGC](https://github.com/RodoLy/hmmmg
 (`sys/main.dol` SHA-1 `a6b300b1534efffa687ab2d47302b7df424b435b`).
 
 > [!WARNING]
-> **Early work in progress.** The first build compiles and boots to
-> graphics initialisation (all 76 static constructors execute); it is
-> not playable yet. See [docs/BUILDING-WINDOWS.md](docs/BUILDING-WINDOWS.md).
+> **Early work in progress.** The game boots on Windows to the title
+> screen with sound and keyboard input. Gameplay, save creation and
+> controller input are not proven yet.
 
 ## Status
 
@@ -24,7 +24,7 @@ and the *Magical Melody* recompilation ([HMMMGC](https://github.com/RodoLy/hmmmg
 | 1. Dump & identify disc | ✅ RUFEMV (USA), revision 0, IOS33 |
 | 2. Analysis (REA + Ghidra) | ✅ 12,817 functions, RVL SDK 2007–2008 |
 | 3. Template adaptation | ✅ map + address tables + first build boots to graphics init |
-| 4. Incremental fixes | 🔄 title screen on a real GPU, then graphics, audio, input, save |
+| 4. Incremental fixes | 🔄 title screen + sound + keyboard input working; gameplay, save, controller next |
 
 - Function map: **15,727 functions** (`config/RUFEMV/symbols.txt`), all 7,339
   `extabindex` entries agree, no overlaps.

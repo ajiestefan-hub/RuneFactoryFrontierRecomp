@@ -9,11 +9,3 @@ diff --git a/runtime/src/hle/vi.cpp b/runtime/src/hle/vi.cpp
  extern "C" void VIWaitForRetrace_HLE_801b99ec(CpuContext* ctx)
  {
      CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
-@@ -1294,7 +1295,6 @@
-             // loader) while waiting; sleeping on the queue deadlocks
-             // because nobody polls retrace then.
-             {
--                extern "C" void SelectThread_801a9c08(CpuContext*);
-                 const uint32_t saved = cpu->gpr[3];
-                 cpu->gpr[3] = 1;
-                 SelectThread_801a9c08(cpu);

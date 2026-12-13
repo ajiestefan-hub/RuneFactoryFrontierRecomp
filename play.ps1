@@ -65,7 +65,8 @@ if (-not (Test-Path (Join-Path $Wii ".git"))) {
 # failed patch leaves the translator in PAL mode (guest region 0).
 $PatchDir = Join-Path $Repo "patches\wiicompiled"
 $patchChanged = $false
-function ApplyPatch($dir, $name) {
+$runtimePatchChanged = $false
+function ApplyPatch($dir, $name, $fullRebuild = $false) {
     $patchFile = Join-Path $PatchDir "$name.patch"
     $applied = $true
     try { git -C $dir apply --check --reverse $patchFile 2>$null; if ($LASTEXITCODE -ne 0) { $applied = $false } }
@@ -90,10 +91,13 @@ function ApplyPatch($dir, $name) {
         if ($present) { return }
         git -C $dir apply $patchFile
         Check "applying patch $name"
-        $script:patchChanged = $true
+        if ($fullRebuild) { $script:patchChanged = $true } else { $script:runtimePatchChanged = $true }
     }
 }
-foreach ($p in "skip-calls-outside-ram","foreign-game-addresses","foreign-game-translator","rff-vi-mmio","rff-vi-mmio-checked","rff-vi-mmio-zero","rff-mmio-all","rff-gx-stubs-noop","rff-exilock","rff-bta-deviceup","rff-hangwatch-vi") {
+foreach ($p in "skip-calls-outside-ram","foreign-game-addresses","foreign-game-translator") {
+    ApplyPatch $Wii $p $true
+}
+foreach ($p in "rff-vi-mmio","rff-vi-mmio-checked","rff-vi-mmio-zero","rff-mmio-all","rff-gx-stubs-noop","rff-exilock","rff-bta-deviceup","rff-hangwatch-vi") {
     ApplyPatch $Wii $p
 }
 foreach ($p in "aurora-storage-buffer","aurora-overrun-layout","aurora-interpolation-30fps",
@@ -108,6 +112,11 @@ if ($patchChanged) {
     Remove-Item -Recurse -Force (Join-Path $Wii "generated") -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force (Join-Path $Wii "native-build") -ErrorAction SilentlyContinue
     Remove-Item -Force (Join-Path $Repo "build\.layer-stamp") -ErrorAction SilentlyContinue
+}
+if ($runtimePatchChanged -and -not $patchChanged) {
+    # Runtime-only patch: ninja recompiles just the touched files.
+    Step "Runtime patch applied; incremental rebuild"
+    Remove-Item -Force (Join-Path $Wii "native-build\WiiCompiled.exe") -ErrorAction SilentlyContinue
 }
 
 # llvm-mingw has no C++/WinRT headers; music_attenuation.cpp (external-media

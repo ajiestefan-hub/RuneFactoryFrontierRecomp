@@ -1,0 +1,28 @@
+diff --git a/runtime/src/hle/vi.cpp b/runtime/src/hle/vi.cpp
+--- a/runtime/src/hle/vi.cpp
++++ b/runtime/src/hle/vi.cpp
+@@ -1301,6 +1301,24 @@
+                     Memory::Write32(0x803C8128u, 1);
+                 }
+             }
++            {
++                // Frontier: worker thread never gets scheduled while main
++                // polls here; run its task inline (save check etc.).
++                static bool s_workerInline = false;
++                const uint32_t wst = GuestRegion::IsForeignGame() ? Memory::Read32(0x803AF118u) : 0;
++                if (!s_workerInline && wst >= 1 && wst <= 4) {
++                    static const uint32_t kHandlers[5] = {0, 0x800380D4u, 0x800384FCu, 0x80038630u, 0x8003874Cu};
++                    s_workerInline = true;
++                    RT_LOG(RT_TAG_RUNTIME) << "[rff] worker task " << wst << " inline" << std::endl;
++                    CpuContext saved = *cpu;
++                    cpu->gpr[3] = 0x803AF118u;
++                    cpu->pc = kHandlers[wst];
++                    InvokeIndirectCpu(kHandlers[wst], cpu);
++                    *cpu = saved;
++                    RT_LOG(RT_TAG_RUNTIME) << "[rff] worker task inline done" << std::endl;
++                    s_workerInline = false;
++                }
++            }
+             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+             continue;
+             cpu->gpr[3] = kViRetraceQueueAddr;

@@ -67,6 +67,7 @@ LIBRARY_BY_PREFIX = {
     "PSVEC": "MTX",
     "QUAT": "MTX",
     "SI": "SI",
+    "TPL": "GX",
     "TRK": "TRK",
     "VEC": "MTX",
     "VI": "VI",

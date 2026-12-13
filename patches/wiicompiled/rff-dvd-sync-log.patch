@@ -1,0 +1,11 @@
+diff --git a/runtime/src/hle/storage/dvd.cpp b/runtime/src/hle/storage/dvd.cpp
+--- a/runtime/src/hle/storage/dvd.cpp
++++ b/runtime/src/hle/storage/dvd.cpp
+@@ -947,6 +947,7 @@
+                             DvdReadContract::Describe(failure));
+     }
+ 
++    std::cerr << "[dvd] ReadPrio len=" << length << " off=" << offset << " -> " << uLength << "\n";
+     CopyToGuestAsDma(bufferPtr, tempBuf.data(), uLength);
+ 
+     Memory::Write32(fileInfoPtr + DVD_CB_OFFSET_TRANSFERRED, uLength);

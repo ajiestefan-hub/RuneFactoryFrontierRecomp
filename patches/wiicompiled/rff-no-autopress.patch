@@ -1,0 +1,8 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -200,4 +200,2 @@
+     static uint32_t prevHold[4]{};
+-    // TEMP test: auto-press A briefly every ~2 s to bypass input detection.
+-    if (chan == 0 && (calls % 480) < 24) hold |= 0x0008;
+     if (hold != 0) std::fprintf(stderr, "[kpad] chan=%d hold=0x%04X\n", chan, hold);

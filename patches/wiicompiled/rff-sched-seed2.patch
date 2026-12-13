@@ -1,0 +1,14 @@
+diff --git a/runtime/src/hle/os/os_scheduler.cpp b/runtime/src/hle/os/os_scheduler.cpp
+--- a/runtime/src/hle/os/os_scheduler.cpp
++++ b/runtime/src/hle/os/os_scheduler.cpp
+@@ -154,6 +154,10 @@
+         runningContext = kDefaultThreadContextAddr;
+         ::Memory::Write32(kOSCurrentContextAddr, currentContext);
+         ::Memory::Write32(kOSRunningContextAddr, runningContext);
++        // The seeded default thread also needs a sane state/priority or
++        // the scheduler never reselects it after switching away.
++        ::Memory::Write16(kDefaultThreadContextAddr + 0x2C8u, 2);
++        ::Memory::Write32(kDefaultThreadContextAddr + 0x2D0u, 16);
+     }
+     
+     // Early exit if no thread system is initialized yet

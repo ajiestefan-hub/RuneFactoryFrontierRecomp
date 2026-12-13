@@ -1,0 +1,9 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -254 +254,5 @@
+ 
++// Frontier: NW4R sound task drain busy-waits for a thread that never gets
++// scheduled; skip the wait so the scene can proceed (audio fixed later).
++extern "C" void AXDrainWait_801e5c20() {}
++PPC_NATIVE_OVERRIDE_VOID(801E5C20, AXDrainWait_801e5c20, (), ());

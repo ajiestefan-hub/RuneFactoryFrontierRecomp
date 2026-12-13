@@ -1,0 +1,19 @@
+diff --git a/runtime/src/hle/vi.cpp b/runtime/src/hle/vi.cpp
+--- a/runtime/src/hle/vi.cpp
++++ b/runtime/src/hle/vi.cpp
+@@ -1269,6 +1269,7 @@
+ }
+ PPC_NATIVE_OVERRIDE_VOID(801BAC48, VIGetCurrentLine_HLE_801bac48, (CpuContext* ctx), (ctx));
+ 
++extern "C" void SelectThread_801a9c08(CpuContext*);
+ extern "C" void VIWaitForRetrace_HLE_801b99ec(CpuContext* ctx)
+ {
+     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
+@@ -1294,7 +1295,6 @@
+             // loader) while waiting; sleeping on the queue deadlocks
+             // because nobody polls retrace then.
+             {
+-                extern "C" void SelectThread_801a9c08(CpuContext*);
+                 const uint32_t saved = cpu->gpr[3];
+                 cpu->gpr[3] = 1;
+                 SelectThread_801a9c08(cpu);

@@ -1,0 +1,12 @@
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -279,2 +279,8 @@
+         }
++        if (Memory::Read32(0x805713B8u) != 0 && Memory::Read32(0x805710A8u) == 0 &&
++            Memory::Read32(0x805710A4u) == 0 && Memory::Read32(0x803C8664u) == 0 &&
++            Memory::Read32(0x803A4BACu) == 0) {
++            InvokeIndirectCpu(0x801E5C5Cu, ctx);
++            *ctx = saved;
++        }
+         ctx->gpr[3] = 1;

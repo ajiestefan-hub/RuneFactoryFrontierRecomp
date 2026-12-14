@@ -1,0 +1,11 @@
+diff --git a/runtime/src/system_bridge.cpp b/runtime/src/system_bridge.cpp
+--- a/runtime/src/system_bridge.cpp
++++ b/runtime/src/system_bridge.cpp
+@@ -378,2 +378,7 @@
+                                   << " b7=0x" << (ReadGuest32NoThrow(0x803D2A00u).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x803D2A00u).value_or(0) + 0x84u).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu) << std::dec
++                                  << " b4base=0x" << std::hex << ReadGuest32NoThrow(0x805711C0u).value_or(0xFFFFFFFFu)
++                                  << " b4idx=0x" << (ReadGuest32NoThrow(0x805711C0u).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x805711C0u).value_or(0) + 0x3314u).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu)
++                                  << " b5head=0x" << ReadGuest32NoThrow(0x804B8960u).value_or(0xFFFFFFFFu)
++                                  << " b5c=0x" << (ReadGuest32NoThrow(0x803D2A44u).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x803D2A44u).value_or(0) + 0xCu).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu)
++                                  << " b8p=0x" << ReadGuest32NoThrow(0x803D2A04u).value_or(0xFFFFFFFFu) << std::dec
+                                   << "; the last guest context that ran:" << std::endl;

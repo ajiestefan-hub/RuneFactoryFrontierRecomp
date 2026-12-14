@@ -1,0 +1,11 @@
+diff --git a/runtime/src/system_bridge.cpp b/runtime/src/system_bridge.cpp
+--- a/runtime/src/system_bridge.cpp
++++ b/runtime/src/system_bridge.cpp
+@@ -383,2 +383,7 @@
+                                   << " b8p=0x" << ReadGuest32NoThrow(0x803D2A04u).value_or(0xFFFFFFFFu) << std::dec
++                                  << " b4entry=0x" << std::hex << ReadGuest32NoThrow(0x803D29FCu).value_or(0xFFFFFFFFu)
++                                  << " b4st=0x" << (ReadGuest32NoThrow(0x803D29FCu).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x803D29FCu).value_or(0) + 0x58u).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu)
++                                  << " headvt=0x" << (ReadGuest32NoThrow(0x804B8960u).value_or(0) ? ReadGuest32NoThrow(ReadGuest32NoThrow(0x804B8960u).value_or(0)).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu)
++                                  << " headfn=0x" << ((ReadGuest32NoThrow(0x804B8960u).value_or(0) && ReadGuest32NoThrow(ReadGuest32NoThrow(0x804B8960u).value_or(0)).value_or(0)) ? ReadGuest32NoThrow(ReadGuest32NoThrow(ReadGuest32NoThrow(0x804B8960u).value_or(0)).value_or(0) + 0x14u).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu)
++                                  << " b8fn=0x" << ((ReadGuest32NoThrow(0x803D2A04u).value_or(0) && ReadGuest32NoThrow(ReadGuest32NoThrow(0x803D2A04u).value_or(0) + 0x20u).value_or(0)) ? ReadGuest32NoThrow(ReadGuest32NoThrow(ReadGuest32NoThrow(0x803D2A04u).value_or(0) + 0x20u).value_or(0) + 8u).value_or(0xFFFFFFFFu) : 0xFFFFFFFFu) << std::dec
+                                   << "; the last guest context that ran:" << std::endl;
